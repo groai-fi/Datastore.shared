@@ -212,6 +212,11 @@ DuckDB SQL (`read_parquet` / `SELECT`) is used **only** for read/merge queries
 (with `_sql_quote` / `_sql_ident` escaping); `DuckDB COPY` is **never** permitted
 for writing `price_parquet_v3` files.
 
+### S3 Deletion Guardrails & Staging Promotion
+
+- **Single-symbol deletion scope**: All S3 deletions and intra-partition copies (`delete_s3_prefix`, `delete_s3_keys`, `copy_s3_object`) enforce validated `<root>/exchange=<X>/symbol=<Y>/` scoping via `validate_s3_segment`, `validate_s3_root`, `validate_symbol_scoped_prefix`, and `validate_symbol_scoped_keys`.
+- **Non-globbed staging promotion**: S3 compaction (`merge_parquet_prices_s3`), backfill (`backfill_fix_s3`), and partial date-range rewrites (`remove_symbol_s3` with `--start-date` / `--end-date`) write first to `.staging.part.<ts_ms>.parquet` (invisible to `part.*.parquet` readers), validate staging row count and `(MIN(date), MAX(date))` bounds via DuckDB (`get_count_and_bounds_s3`), promote via `copy_s3_object`, re-verify the promoted part row count, and only then delete staging + snapshotted `old_keys` (cleaning up staging or partial promoted files best-effort on failure).
+
 ---
 
 ## Python Validation Checklist
@@ -262,11 +267,12 @@ print("✅ Schema complies with price_parquet_v3 spec")
 | `schema.usdm_kline_parquet_file_columns` | `schema.py` | Canonical list of USD-M extended kline file columns |
 | `schema.funding_rate_parquet_file_columns` | `schema.py` | Canonical list of funding rate file columns |
 | `download_usdm_klines`, `iter_usdm_klines`, `download_funding_rate`, `iter_funding_rate`, `get_active_usdm_symbols`, `interval_to_timedelta`, `next_kline_start`, `_validate_non_negative_finite` | `BinanceFuturesDownloader.py` | Pure-API UTC fetchers, `PERPETUAL` active-symbol discovery, retry/backoff & finite-float checks, chunked iterators & calendar-aware resume |
-| `write_parquet_to_s3(df, path)`, `get_max_date_s3`, `count_rows_s3`, `_sql_quote`, `_sql_ident` | `cli/s3_utils.py` | Compliant S3 write (delegates to `build_v3_parquet_table`: UTC `us` index + dict `yymm`), DuckDB S3 read helpers & SQL literal/identifier escaping |
+| `write_parquet_to_s3(df, path)`, `get_max_date_s3`, `count_rows_s3`, `get_date_bounds_s3`, `get_count_and_bounds_s3`, `validate_s3_segment`, `validate_s3_root`, `validate_symbol_scoped_prefix`, `validate_symbol_scoped_keys`, `copy_s3_object`, `_sql_quote`, `_sql_ident` | `cli/s3_utils.py` | Compliant S3 write (delegates to `build_v3_parquet_table`: UTC `us` index + dict `yymm`), DuckDB S3 read/bounds helpers, single-symbol deletion/copy guards & SQL escaping |
 | `ensure_utc`, `build_v3_parquet_table`, `write_parquet_v3_local` | `cli/parquet_v3_utils.py` | Compliant local atomic v3 write, UTC normalization & `MAX(date)` lookup |
 | `validate_spot_only_target`, `validate_usdm_kline_target`, `validate_usdm_funding_target`, `normalize_target_root`, `validate_non_negative_finite`, `parse_skip_symbols`, `get_active_spot_symbols` | `cli/shared.py` | Dataset/exchange isolation guards, finite `--pause` checks, case-insensitive `--skip-symbols`, and Spot `exchangeInfo` active-symbol discovery |
-| `run_for_symbol(...)` | `cli/merge_parquet_prices_s3.py` | Schema-preserving S3 compaction across Spot, USD-M, and funding rate datasets |
-| `run_for_symbol(...)` | `cli/backfill_fix_s3.py` | Spot-only one-shot legacy S3 backfill schema fixer (`prices_v3.parquet`) |
+| `run_for_symbol(...)` | `cli/merge_parquet_prices_s3.py` | Staging-promoted, schema-preserving S3 compaction across Spot, USD-M, and funding rate datasets |
+| `run_for_symbol(...)` | `cli/backfill_fix_s3.py` | Spot-only staging-promoted one-shot legacy S3 backfill schema fixer (`prices_v3.parquet`) |
+| `remove_date_range_for_symbol(...)`, `run(...)` | `cli/remove_symbol_s3.py` | Guarded S3 whole-symbol removal, validated UTC date-range rewrite (`--start-date`/`--end-date`), and `--dry-run` preview |
 | `main(...)`, `parse_arguments(...)` | `cli/auto_update_usdm_s3.py` | S3 USD-M Perpetual `1m` kline & funding rate auto-updater with root-collision guard & compaction |
 | `_shape_df(df, symbol, exchange)` | `cli/download_price_binance_s3.py` | Shapes raw Spot klines to spec |
 | `download_usdm_binance[_s3].py`, `download_funding_rate_binance[_s3].py` | `cli/` | Local & S3 CLIs for USD-M extended `1m` klines & funding rates |

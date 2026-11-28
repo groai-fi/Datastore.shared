@@ -81,7 +81,7 @@ Run structurally identical commands operating directly on object storage leverag
 ```bash
 # S3 1. Download
 binance-download-price-s3 --symbol BTCUSDT --tframe 1m --bucket my-bucket
-# S3 2. Merge shards (Memory optimized via DuckDB; preserves Spot, USD-M & funding schemas)
+# S3 2. Merge shards (Stages to .staging.part.<ts_ms>.parquet + validates COUNT & MIN/MAX before promoting to part.00000.parquet)
 binance-merge-parquet-s3 --exchange Binance --symbol BTCUSDT --bucket my-bucket
 # e.g. compact USD-M perp 1m klines or funding rates:
 # binance-merge-parquet-s3 --price-root usdm_perp_1m_v3.parquet --exchange BinanceUSDM --symbol BTCUSDT --bucket my-bucket
@@ -91,15 +91,17 @@ binance-merge-parquet-s3 --exchange Binance --symbol BTCUSDT --bucket my-bucket
 binance-auto-update-s3 --exchange Binance --bucket my-bucket --tframe 1m
 # S3 4. View S3 inventory
 binance-list-symbols-s3 --bucket my-bucket
-# S3 5. Clean / remove
+# S3 5. Clean / remove (whole symbol or validated UTC date range; supports --dry-run)
 binance-remove-symbol-s3 --symbol BTCUSDT --bucket my-bucket --yes
+# e.g. preview / delete a UTC date range without wiping the whole symbol:
+# binance-remove-symbol-s3 --symbol BTCUSDT --bucket my-bucket --start-date 2026/01/01 --end-date 2026/01/02 --dry-run
 # S3 6. Download USD-M Perpetual extended 1m klines (1m-only; supports --end-date, --pause, --chunk-rows)
 binance-download-usdm-perp-1m-s3 --symbol BTCUSDT --bucket my-bucket --price-root usdm_perp_1m_v3.parquet --start-date 2020/01/01 --exchange BinanceUSDM
 # S3 7. Download USD-M Perpetual funding rates (supports --end-date, --pause, --chunk-rows)
 binance-download-usdm-perp-funding-s3 --symbol BTCUSDT --bucket my-bucket --funding-root usdm_perp_funding_v3.parquet --start-date 2019/09/01 --exchange BinanceUSDM
 # S3 8. Auto-catchup all tracked USD-M Perpetual symbols (1m klines + funding rates, skips delisted contracts)
 binance-auto-update-usdm-s3 --bucket my-bucket --dataset all
-# S3 9. One-shot Spot backfill schema fixer (Spot-only — prices_v3.parquet / exchange=Binance)
+# S3 9. One-shot Spot backfill schema fixer (Spot-only; snapshots old parts & promotes validated staging to part.00000.parquet)
 binance-backfill-fix-s3 --bucket my-bucket --dry-run
 ```
 

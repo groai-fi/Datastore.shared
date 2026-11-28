@@ -45,11 +45,11 @@ Auto-Updaters & Maintenance:
 | Command | Module & Entrypoint | Purpose |
 |---|---|---|
 | `binance-download-price-s3` | `download_price_binance_s3:run` | Download/append Spot OHLCV directly to S3 via PyArrow (`write_parquet_to_s3`) |
-| `binance-merge-parquet-s3` | `merge_parquet_prices_s3:run` | Compact S3 shards into `part.00000.parquet` across Spot, USD-M & funding |
+| `binance-merge-parquet-s3` | `merge_parquet_prices_s3:run` | Stage, validate (`COUNT` & `MIN`/`MAX`), and compact S3 shards into `part.00000.parquet` across Spot, USD-M & funding |
 | `binance-auto-update-s3` | `auto_update_prices_s3:main` | Auto-discover S3 Spot symbols, download gaps, merge when parts > threshold |
 | `binance-list-symbols-s3` | `list_symbols_s3:run` | Inspect S3 symbols: last UTC date, part count, status |
-| `binance-remove-symbol-s3` | `remove_symbol_s3:run` | Permanently delete S3 data for a symbol (`--yes` for non-interactive) |
-| `binance-backfill-fix-s3` | `backfill_fix_s3:run` | One-shot Spot-only backfill rewriting legacy S3 files to Parquet v3 |
+| `binance-remove-symbol-s3` | `remove_symbol_s3:run` | Permanently delete S3 data (whole symbol or `--start-date`/`--end-date` UTC range; `--dry-run`, `--yes`) |
+| `binance-backfill-fix-s3` | `backfill_fix_s3:run` | One-shot Spot-only staging-promoted backfill rewriting legacy S3 files to Parquet v3 |
 | `binance-download-usdm-perp-1m-s3` | `download_usdm_binance_s3:run` | Download USD-M Perpetual `1m` extended klines to S3 (`usdm_perp_1m_v3.parquet`) |
 | `binance-download-usdm-perp-funding-s3` | `download_funding_rate_binance_s3:run` | Download USD-M Perpetual funding rates to S3 (`usdm_perp_funding_v3.parquet`) |
 | `binance-auto-update-usdm-s3` | `auto_update_usdm_s3:main` | Auto-update tracked S3 USD-M Perpetual `1m` klines and funding rates |
@@ -102,6 +102,9 @@ binance-auto-update-usdm-s3 --bucket my-bucket --dataset all
 
 # S3 USD-M merge compaction (preserve schema)
 binance-merge-parquet-s3 --price-root usdm_perp_1m_v3.parquet --exchange BinanceUSDM --symbol BTCUSDT --bucket my-bucket
+
+# S3 date-range preview/removal (non-destructive --dry-run, or --yes to apply)
+binance-remove-symbol-s3 --symbol BTCUSDT --bucket my-bucket --start-date 2026/01/01 --end-date 2026/01/02 --dry-run
 ```
 
 ---
@@ -109,7 +112,7 @@ binance-merge-parquet-s3 --price-root usdm_perp_1m_v3.parquet --exchange Binance
 ## Shared Helper Modules
 
 - **`shared.py`**: Target isolation validators (`validate_spot_only_target`, `validate_usdm_kline_target`, `validate_usdm_funding_target`, `normalize_target_root`), `validate_non_negative_finite`, `parse_skip_symbols`, `get_active_spot_symbols`, `copy_dir`, `del_dir`.
-- **`s3_utils.py`**: `configure_duckdb_s3`, `_sql_quote`, `_sql_ident`, `get_s3_prefix`, `get_s3_glob`, `list_s3_symbols`, `list_part_keys`, `count_parts_s3`, `get_max_date_s3`, `count_rows_s3`, `write_parquet_to_s3`, `delete_s3_keys`, `delete_s3_prefix`.
+- **`s3_utils.py`**: `configure_duckdb_s3`, `_sql_quote`, `_sql_ident`, `validate_s3_segment`, `validate_s3_root`, `validate_symbol_scoped_prefix`, `validate_symbol_scoped_keys`, `get_s3_prefix`, `get_s3_glob`, `list_s3_symbols`, `list_part_keys`, `count_parts_s3`, `get_max_date_s3`, `count_rows_s3`, `get_date_bounds_s3`, `get_count_and_bounds_s3`, `copy_s3_object`, `write_parquet_to_s3`, `delete_s3_keys`, `delete_s3_prefix`.
 - **`parquet_v3_utils.py`**: `ensure_utc`, `build_v3_parquet_table`, `write_parquet_v3_local`, `get_max_date_local`, `next_part_path`.
 
 See the root [`README.md`](../../../../README.md) and [`PRICE_PARQUET_V3_SPEC.md`](../../../../PRICE_PARQUET_V3_SPEC.md) for the full contract and testing guide.

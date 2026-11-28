@@ -156,9 +156,30 @@ def test_changelog_documents_v030_and_wave1() -> None:
         "PERPETUAL",
         "binance-backfill-fix-s3",
         "--pause",
+        "--start-date",
+        "--end-date",
+        ".staging.part.",
+        "validate_symbol_scoped_keys",
+        "test_monkey_robustness.py",
+        "BacktestOrder.py",
     )
     for token in required_tokens:
-        assert token in changelog, f"CHANGELOG.md missing v0.3.0 / Wave 1 detail: {token!r}"
+        assert token in changelog, f"CHANGELOG.md missing v0.3.0 / Wave 1-2 detail: {token!r}"
+
+
+def test_merge_and_backfill_docstrings_describe_staging_promotion() -> None:
+    from groai_fi_datastore_shared.Binance.cli import (
+        backfill_fix_s3,
+        merge_parquet_prices_s3,
+    )
+
+    for mod in (merge_parquet_prices_s3, backfill_fix_s3):
+        doc = mod.__doc__ or ""
+        assert ".staging.part." in doc, f"{mod.__name__} docstring missing staging artifact workflow"
+        assert "copy_s3_object" in doc, f"{mod.__name__} docstring missing copy_s3_object promotion"
+        assert "MIN(date)" in doc and "MAX(date)" in doc, (
+            f"{mod.__name__} docstring missing MIN(date)/MAX(date) validation"
+        )
 
 
 def test_readme_v030_sync() -> None:
@@ -175,8 +196,11 @@ def test_readme_v030_sync() -> None:
     assert "--skip-symbols" in local_auto_window
     assert "--include-inactive" in local_auto_window
 
-    # S3 CLI docs include binance-backfill-fix-s3
+    # S3 CLI docs include binance-backfill-fix-s3 and date-range removal flags
     assert "binance-backfill-fix-s3" in readme
+    assert "--start-date" in readme
+    assert "--end-date" in readme
+    assert "--dry-run" in readme
 
     # Python API example uses valid BinanceClient(key, secret, ...) signature
     assert "BinanceClient(config)" not in readme
@@ -245,6 +269,7 @@ def test_price_parquet_v3_spec_code_references_exist() -> None:
         "cli/backfill_fix_s3.py": "groai_fi_datastore_shared.Binance.cli.backfill_fix_s3",
         "cli/auto_update_usdm_s3.py": "groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3",
         "cli/download_price_binance_s3.py": "groai_fi_datastore_shared.Binance.cli.download_price_binance_s3",
+        "cli/remove_symbol_s3.py": "groai_fi_datastore_shared.Binance.cli.remove_symbol_s3",
     }
 
     parsed_rows: dict[str, list[str]] = {}
@@ -289,6 +314,13 @@ def test_price_parquet_v3_spec_code_references_exist() -> None:
             "write_parquet_to_s3",
             "get_max_date_s3",
             "count_rows_s3",
+            "get_date_bounds_s3",
+            "get_count_and_bounds_s3",
+            "validate_s3_segment",
+            "validate_s3_root",
+            "validate_symbol_scoped_prefix",
+            "validate_symbol_scoped_keys",
+            "copy_s3_object",
             "_sql_quote",
             "_sql_ident",
         ),
@@ -308,6 +340,7 @@ def test_price_parquet_v3_spec_code_references_exist() -> None:
             "write_parquet_v3_local",
         ),
         "cli/backfill_fix_s3.py": ("run_for_symbol",),
+        "cli/remove_symbol_s3.py": ("remove_date_range_for_symbol", "run"),
     }
     for file_ref, req_syms in expected_key_symbols.items():
         mod = importlib.import_module(file_to_module[file_ref])

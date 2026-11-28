@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.3.0
+## v0.3.0 (2026-11-28)
 - **Breaking CLI Renames**:
   - Renamed `binance-download-usdm` and `binance-download-usdm-s3` to `binance-download-usdm-perp-1m` and `binance-download-usdm-perp-1m-s3` (CLIs enforce `1m`-only candles; resample downstream for higher timeframes).
   - Renamed `binance-download-funding-rate` and `binance-download-funding-rate-s3` to `binance-download-usdm-perp-funding` and `binance-download-usdm-perp-funding-s3`.
@@ -17,6 +17,8 @@
   - Made `--skip-symbols` matching case-insensitive (`symbol.upper() in skip_symbols`) across `auto_update_prices`, `auto_update_prices_s3`, and `auto_update_usdm_s3` (`#5`).
   - Scoped `[tool.ruff]` in `pyproject.toml` and added `make lint`, `make lint-all`, and `make format` targets (`#6`).
   - Updated `cli/__init__.py` exports (`__all__` for all 19 modules) and docstring (all 16 CLI commands), replaced stale `DuckDB COPY` upload docstrings in `download_price_binance_s3.py`, and synced `README.md`, `PRICE_PARQUET_V3_SPEC.md`, and `Binance/cli/README.md` (`#7`).
+  - Hardened S3 deletion guardrails in `cli/s3_utils.py` (`validate_s3_segment`, `validate_s3_root`, `validate_symbol_scoped_prefix`, `validate_symbol_scoped_keys`, `copy_s3_object`, `get_date_bounds_s3`, `get_count_and_bounds_s3`), added validated UTC date-range removal (`--start-date`, `--end-date`) and `--dry-run` preview to `binance-remove-symbol-s3` (`cli/remove_symbol_s3.py`), and moved S3 compaction, backfill, and date-range rewrites (`cli/merge_parquet_prices_s3.py`, `cli/backfill_fix_s3.py`, `cli/remove_symbol_s3.py`) to non-globbed `.staging.part.<ts_ms>.parquet` staging with DuckDB `COUNT(*)` + `MIN(date)`/`MAX(date)` validation before promoting via `copy_s3_object` (`#9`).
+  - Hardened `FileLock.acquire()` malformed JSON/timestamp stale-lock recovery (`Binance/helper.py`), added a deterministic offline monkey/chaos robustness test suite (`tests/Binance/test_monkey_robustness.py`, `#8`), fixed tuple assertions in `Binance/BacktestOrder.py`, and added bytecode compilation warning tests (`tests/Binance/test_package_compile_warnings.py`).
 - **Packaging**: Added PEP 639 license metadata in `pyproject.toml`, excluded `*.pkl` build artifacts, and synchronized `groai_fi_datastore_shared.__version__ = "0.3.0"`.
 
 ## v0.2.6 (2026-11-28)

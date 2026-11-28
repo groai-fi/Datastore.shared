@@ -92,7 +92,7 @@ filterwarnings = [
 target-version = "py39"
 line-length = 120
 extend-exclude = [
-    # Untouched legacy Spot/trading modules & legacy tests (390 pre-existing lint issues)
+    # Untouched legacy Spot/trading modules & legacy tests (388 pre-existing lint issues)
     "src/groai_fi_datastore_shared/Binance/BacktestOrder.py",
     "src/groai_fi_datastore_shared/Binance/BacktestOrderData.py",
     "src/groai_fi_datastore_shared/Binance/BinanceClient.py",
