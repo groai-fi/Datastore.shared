@@ -1,7 +1,7 @@
 # groai-fi-datastore-shared Makefile
 # Usage: make <target>
 
-.PHONY: help install install-dev build publish publish-test clean test test-cov test-integration lint format
+.PHONY: help install install-dev build publish publish-test clean test test-cov test-integration lint lint-all format
 
 # ── Meta ─────────────────────────────────────────────────────────────────────
 help:  ## Show this help message
@@ -26,11 +26,14 @@ test-cov:  ## Run offline tests with coverage report
 	COVERAGE_CORE=pytrace uv run --extra dev pytest tests/ -v -m "not integration" --cov=src/groai_fi_datastore_shared --cov-report=term-missing
 
 # ── Code quality ─────────────────────────────────────────────────────────────
-lint:  ## Run ruff linter
-	uv tool run ruff check src/ tests/
+lint:  ## Run ruff linter (excludes untouched legacy files configured in pyproject.toml)
+	uv tool run ruff check src/ tests/ conftest.py
+
+lint-all:  ## Run ruff linter across all files including legacy modules
+	uv tool run ruff check --no-force-exclude $$(find src tests -name '*.py' | sort) conftest.py
 
 format:  ## Format code with ruff
-	uv tool run ruff format src/ tests/
+	uv tool run ruff format src/ tests/ conftest.py
 
 # ── Build & Publish ───────────────────────────────────────────────────────────
 build:  ## Build wheel and sdist into dist/

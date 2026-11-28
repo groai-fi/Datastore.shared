@@ -91,6 +91,27 @@ filterwarnings = [
 [tool.ruff]
 target-version = "py39"
 line-length = 120
+extend-exclude = [
+    # Untouched legacy Spot/trading modules & legacy tests (390 pre-existing lint issues)
+    "src/groai_fi_datastore_shared/Binance/BacktestOrder.py",
+    "src/groai_fi_datastore_shared/Binance/BacktestOrderData.py",
+    "src/groai_fi_datastore_shared/Binance/BinanceClient.py",
+    "src/groai_fi_datastore_shared/Binance/BinanceMarketData.py",
+    "src/groai_fi_datastore_shared/Binance/BinanceMarketDataDownloader.py",
+    "src/groai_fi_datastore_shared/Binance/BinanceOrder.py",
+    "src/groai_fi_datastore_shared/Binance/BinanceOrderData.py",
+    "src/groai_fi_datastore_shared/Binance/DataReadWrite.py",
+    "src/groai_fi_datastore_shared/Binance/OrderBook.py",
+    "src/groai_fi_datastore_shared/Binance/__init__.py",
+    "src/groai_fi_datastore_shared/Binance/config.py",
+    "src/groai_fi_datastore_shared/Binance/email_utils.py",
+    "src/groai_fi_datastore_shared/Binance/utils.py",
+    "tests/Binance/test_download_and_merge.py",
+    "tests/Binance/test_get_klines.py",
+    "tests/Binance/test_get_last_price_date.py",
+    "tests/Binance/test_list_and_remove_symbols.py",
+    "tests/Binance/test_save_price_parquet.py",
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "SIM", "RUF"]
