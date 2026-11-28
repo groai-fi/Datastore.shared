@@ -38,24 +38,23 @@ Usage (direct):
 Required env vars:
     S3_ENDPOINT_URL, S3_BUCKET_NAME, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY
 """
+import argparse
 import os
 import sys
-import argparse
 
 import duckdb
 import pandas as pd
 
-from groai_fi_datastore_shared.Binance.utils import readable_error
 from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     configure_duckdb_s3,
-    get_s3_prefix,
-    get_s3_glob,
     count_rows_s3,
-    list_part_keys,
     delete_s3_keys,
+    get_s3_glob,
+    get_s3_prefix,
+    list_part_keys,
     write_parquet_to_s3,
 )
-
+from groai_fi_datastore_shared.Binance.utils import readable_error
 
 # ── Argument parsing ─────────────────────────────────────────────────────────
 
@@ -93,17 +92,31 @@ def run_for_symbol(
     Raises RuntimeError if row-count validation fails after merge.
     """
     con = configure_duckdb_s3(duckdb.connect())
+    try:
+        return _run_merge(con, symbol, bucket, price_root, exchange, no_delete_parts)
+    finally:
+        con.close()
+
+
+def _run_merge(
+    con: duckdb.DuckDBPyConnection,
+    symbol: str,
+    bucket: str,
+    price_root: str,
+    exchange: str,
+    no_delete_parts: bool,
+) -> bool:
     s3_prefix   = get_s3_prefix(bucket, price_root, exchange, symbol)
     s3_glob     = get_s3_glob(bucket, price_root, exchange, symbol)
     merged_path = f"{s3_prefix}/part.00000.parquet"
 
     # ── Step 1: Count pre-merge rows ─────────────────────────────────────────
-    pre_count = count_rows_s3(con, s3_glob)
+    pre_count = count_rows_s3(con, s3_glob, distinct_col="date")
     if pre_count == 0:
         print(f"  [{symbol}] No parquet data found at {s3_glob}. Skipping merge.")
         return False
 
-    print(f"  [{symbol}] Pre-merge row count: {pre_count}")
+    print(f"  [{symbol}] Pre-merge unique date count: {pre_count}")
 
     old_keys = list_part_keys(bucket, price_root, exchange, symbol,
                                exclude="part.00000.parquet")
@@ -113,13 +126,24 @@ def run_for_symbol(
     print(f"  [{symbol}] Writing merged file → {merged_path}")
 
     # Read via DuckDB (fast parallel S3 reads, dedup logic).
-    # Explicitly select canonical columns so legacy files with exchange/symbol
-    # columns are handled gracefully — those Hive-partition columns are excluded.
+    # Preserve all non-Hive columns dynamically so Spot, USD-M extended klines,
+    # and funding rate datasets retain their full schema while stripping any
+    # legacy exchange/symbol file columns.
+    hive_cols = {"exchange", "symbol"}
+    desc_rows = con.execute(
+        f"DESCRIBE SELECT * FROM read_parquet('{s3_glob}', union_by_name=true)"
+    ).fetchall()
+    select_cols = [row[0] for row in desc_rows if row[0] not in hive_cols]
+    if "date" not in select_cols:
+        raise RuntimeError(
+            f"Cannot merge {symbol}: required 'date' column missing in {s3_glob} (found: {select_cols})"
+        )
+    cols_sql = ", ".join(f'"{col}"' for col in select_cols)
     merged_df = con.execute(f"""
-        SELECT date, yymm, open, high, low, close, volume
+        SELECT {cols_sql}
         FROM (
             SELECT *, ROW_NUMBER() OVER (PARTITION BY date ORDER BY date) AS _rn
-            FROM read_parquet('{s3_glob}')
+            FROM read_parquet('{s3_glob}', union_by_name=true)
         )
         WHERE _rn = 1
         ORDER BY date
@@ -128,7 +152,14 @@ def run_for_symbol(
     merged_df["date"] = pd.to_datetime(merged_df["date"], utc=True)
     merged_df = merged_df.set_index("date")
 
-    # Write via PyArrow — ensures date-as-index + yymm dict-encoded (spec compliance)
+    if len(merged_df) != pre_count:
+        raise RuntimeError(
+            f"Merge validation FAILED for {symbol} before write: "
+            f"expected unique dates={pre_count}, merged_rows={len(merged_df)}. "
+            "Old parts and part.00000.parquet were NOT modified."
+        )
+
+    # Write via PyArrow — ensures date-as-index (UTC us) + yymm dict-encoded
     write_parquet_to_s3(merged_df, merged_path)
     print(f"  [{symbol}] Merged file written")
 

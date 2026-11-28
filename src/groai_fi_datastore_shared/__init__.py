@@ -17,7 +17,7 @@ Usage
     from groai_fi_datastore_shared.Binance import BinanceClient
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.6"
 __author__ = "Hamilton"
 __email__ = "hamilton@aiart.io"
 
@@ -25,8 +25,8 @@ __email__ = "hamilton@aiart.io"
 from groai_fi_datastore_shared import Binance
 
 __all__ = [
-    "__version__",
+    "Binance",
     "__author__",
     "__email__",
-    "Binance",
+    "__version__",
 ]

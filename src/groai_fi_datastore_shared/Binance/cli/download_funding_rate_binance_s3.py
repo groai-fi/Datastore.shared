@@ -14,16 +14,19 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional, Sequence
+from typing import Any
 
 import duckdb
 
 from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
-    download_funding_rate,
+    iter_funding_rate,
 )
+from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import ensure_utc
 from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     configure_duckdb_s3,
+    count_parts_s3,
     get_max_date_s3,
     get_s3_glob,
     get_s3_prefix,
@@ -32,7 +35,7 @@ from groai_fi_datastore_shared.Binance.cli.s3_utils import (
 from groai_fi_datastore_shared.Binance.utils import readable_error
 
 
-def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Download Binance USD-M Futures funding rates and upload to S3."
     )
@@ -56,20 +59,30 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Fallback start date YYYY/MM/DD when no S3 data exists (default: 2019/09/01)",
     )
     parser.add_argument(
+        "--end-date",
+        type=str,
+        default=None,
+        help="Optional end date YYYY/MM/DD (UTC midnight); defaults to current UTC time",
+    )
+    parser.add_argument(
         "--exchange",
         type=str,
         default="BinanceUSDM",
         help="Exchange partition label (default: BinanceUSDM)",
     )
-    return parser.parse_args(argv)
-
-
-def _ensure_utc(value: datetime) -> datetime:
-    return (
-        value.replace(tzinfo=timezone.utc)
-        if value.tzinfo is None
-        else value.astimezone(timezone.utc)
+    parser.add_argument(
+        "--pause",
+        type=float,
+        default=0.1,
+        help="Seconds to sleep between paginated API requests (default: 0.1)",
     )
+    parser.add_argument(
+        "--chunk-rows",
+        type=int,
+        default=100_000,
+        help="Upload a Parquet part file every N rows during backfills (default: 100000)",
+    )
+    return parser.parse_args(argv)
 
 
 def run_for_symbol(
@@ -80,22 +93,41 @@ def run_for_symbol(
     exchange: str = "BinanceUSDM",
     *,
     client: Any = None,
-    now: Optional[datetime] = None,
+    now: datetime | None = None,
+    pause: float = 0.0,
+    chunk_rows: int = 100_000,
+    limit: int = 1000,
+    max_retries: int = 5,
+    retry_backoff: float = 1.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> int:
     """Download funding rates for one symbol and upload to S3 as Parquet v3."""
-    con = configure_duckdb_s3(duckdb.connect())
+    if chunk_rows <= 0:
+        raise ValueError(f"chunk_rows must be > 0, got {chunk_rows}")
+    if pause < 0:
+        raise ValueError(f"pause must be >= 0, got {pause}")
     s3_prefix = get_s3_prefix(bucket, funding_root, exchange, symbol)
     s3_glob = get_s3_glob(bucket, funding_root, exchange, symbol)
 
-    existing_max = get_max_date_s3(con, s3_glob)
-    if existing_max is not None:
-        start_dt = _ensure_utc(existing_max) + timedelta(milliseconds=1)
-        print(f"  [{symbol}] Resuming from S3 MAX(date): {existing_max} -> start: {start_dt}")
-    else:
-        start_dt = _ensure_utc(start_date_fallback)
+    part_count = count_parts_s3(bucket, funding_root, exchange, symbol)
+    if part_count == 0:
+        start_dt = ensure_utc(start_date_fallback)
         print(f"  [{symbol}] No S3 data found; starting from {start_dt}")
+    else:
+        con = configure_duckdb_s3(duckdb.connect())
+        try:
+            existing_max = get_max_date_s3(con, s3_glob, raise_on_error=True)
+        finally:
+            con.close()
+        if existing_max is None:
+            raise RuntimeError(
+                f"S3 prefix {s3_prefix} has {part_count} part file(s) but MAX(date) returned None; "
+                "refusing cold-start fallback to prevent duplicate data."
+            )
+        start_dt = ensure_utc(existing_max) + timedelta(milliseconds=1)
+        print(f"  [{symbol}] Resuming from S3 MAX(date): {existing_max} -> start: {start_dt}")
 
-    end_dt = _ensure_utc(now) if now is not None else datetime.now(tz=timezone.utc)
+    end_dt = ensure_utc(now) if now is not None else datetime.now(tz=timezone.utc)
     if start_dt >= end_dt:
         print(f"  [{symbol}] Already up to date")
         return 0
@@ -103,27 +135,45 @@ def run_for_symbol(
     logger = logging.getLogger(f"binance.funding.s3.{symbol}")
     logger.addHandler(logging.NullHandler())
 
-    df = download_funding_rate(
+    total_rows = 0
+    last_ts_ms = 0
+    for chunk_df in iter_funding_rate(
         symbol=symbol,
         start_dt=start_dt,
         end_dt=end_dt,
         client=client,
+        limit=limit,
+        pause=pause,
+        chunk_rows=chunk_rows,
+        max_retries=max_retries,
+        retry_backoff=retry_backoff,
         logger=logger,
-    )
-    if df.empty:
+        sleep_fn=sleep_fn,
+    ):
+        if chunk_df.empty:
+            continue
+        ts_ms = max(int(time.time() * 1000), last_ts_ms + 1)
+        last_ts_ms = ts_ms
+        s3_dest = f"{s3_prefix}/part.{ts_ms}.parquet"
+        write_parquet_to_s3(chunk_df, s3_dest)
+        total_rows += len(chunk_df)
+        print(f"  [{symbol}] Uploaded {len(chunk_df)} rows -> {s3_dest}")
+
+    if total_rows == 0:
         print(f"  [{symbol}] No new data returned")
-        return 0
-
-    ts_ms = int(time.time() * 1000)
-    s3_dest = f"{s3_prefix}/part.{ts_ms}.parquet"
-    write_parquet_to_s3(df, s3_dest)
-    print(f"  [{symbol}] Uploaded {len(df)} rows -> {s3_dest}")
-    return len(df)
+    return total_rows
 
 
-def run(argv: Optional[Sequence[str]] = None) -> None:
+def run(argv: Sequence[str] | None = None) -> None:
     """Main entry point (registered as `binance-download-funding-rate-s3` CLI)."""
     args = parse_arguments(argv)
+
+    if args.chunk_rows <= 0:
+        print(f"Error: --chunk-rows must be > 0, got {args.chunk_rows}.")
+        sys.exit(1)
+    if args.pause < 0:
+        print(f"Error: --pause must be >= 0, got {args.pause}.")
+        sys.exit(1)
 
     if not args.bucket:
         print("Error: S3 bucket not specified. Set --bucket or $S3_BUCKET_NAME.")
@@ -135,6 +185,14 @@ def run(argv: Optional[Sequence[str]] = None) -> None:
         print(f"Error: Invalid --start-date format '{args.start_date}'. Use YYYY/MM/DD.")
         sys.exit(1)
 
+    end_date_dt: datetime | None = None
+    if args.end_date is not None:
+        try:
+            end_date_dt = datetime.strptime(args.end_date, "%Y/%m/%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            print(f"Error: Invalid --end-date format '{args.end_date}'. Use YYYY/MM/DD.")
+            sys.exit(1)
+
     try:
         rows = run_for_symbol(
             symbol=args.symbol,
@@ -142,6 +200,9 @@ def run(argv: Optional[Sequence[str]] = None) -> None:
             funding_root=args.funding_root,
             start_date_fallback=start_date_fallback,
             exchange=args.exchange,
+            now=end_date_dt,
+            pause=args.pause,
+            chunk_rows=args.chunk_rows,
         )
         print(f"✓ {args.symbol}: {rows} funding rate rows uploaded to S3")
         sys.exit(0)

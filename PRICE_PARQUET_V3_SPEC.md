@@ -176,8 +176,9 @@ Each `date` value must be unique within a symbol's dataset across all part files
 ### Rule 8 — USD-M extended klines types, pagination & catch-up
 
 - `number_of_trades` **MUST** be `INT64` (`int64`); all price and volume columns (`open`, `high`, `low`, `close`, `volume`, `quote_asset_volume`, `taker_buy_base_asset_volume`, `taker_buy_quote_asset_volume`) **MUST** be `DOUBLE` (`float64`).
-- `/fapi/v1/klines` pagination **MUST** advance with `cursor = last_open_time_ms + 1` and validate `1 <= limit <= 1500` (default `1000`).
-- Incremental catch-up **MUST** resume at `MAX(date) + interval_to_timedelta(tframe)` and exit with `0` rows written when `start_dt >= end_dt`.
+- `/fapi/v1/klines` pagination **MUST** advance with `cursor = last_open_time_ms + 1`, validate `1 <= limit <= 1500` (default `1000`), and drop unclosed live candles (`close_time >= end_ms`) by default (`include_unclosed=False`).
+- Incremental catch-up **MUST** resume via `next_kline_start(MAX(date), tframe)` (which uses `dateutil.relativedelta(months=1)` for `1M` so 28/29/31-day months are never skipped) and exit with `0` rows written when `start_dt >= end_dt`.
+- S3 catch-up **MUST** verify `count_parts_s3(...) == 0` before using `start_date_fallback`; if existing parts are present and `MAX(date)` cannot be read, writers **MUST** fail fast rather than silently re-downloading from `start_date_fallback`.
 
 ### Rule 9 — Funding rate nullable `mark_price` & millisecond-safe catch-up
 
@@ -228,9 +229,10 @@ fs = s3fs.S3FileSystem(
 path = "stashed-bento-3z1jiwv2yj7/prices_v3.parquet/exchange=Binance/symbol=BTCUSDT/part.00000.parquet"
 schema = pq.read_schema(path, filesystem=fs)
 
-# Rule 1: date is the index (in pandas metadata), has UTC timezone
+# Rule 1 & Rule 4: date is the index (in pandas metadata), has UTC timezone and us unit
 assert "date" in schema.names
 assert pa.types.is_timestamp(schema.field("date").type)
+assert schema.field("date").type.unit == "us", f"Got unit={schema.field('date').type.unit}"
 assert schema.field("date").type.tz == "UTC", f"Got tz={schema.field('date').type.tz}"
 index_cols = schema.pandas_metadata.get("index_columns", [])
 assert "date" in index_cols, "date must be the pandas index"
@@ -256,9 +258,10 @@ print("✅ Schema complies with price_parquet_v3 spec")
 | `schema.price_parquet_hive_columns` | `schema.py` | Partition columns (path only) |
 | `schema.usdm_kline_parquet_file_columns` | `schema.py` | Canonical list of USD-M extended kline file columns |
 | `schema.funding_rate_parquet_file_columns` | `schema.py` | Canonical list of funding rate file columns |
-| `download_usdm_klines`, `download_funding_rate` | `BinanceFuturesDownloader.py` | Pure-API UTC fetchers for `/fapi/v1/klines` & `/fapi/v1/fundingRate` |
-| `write_parquet_to_s3(df, path)` | `cli/s3_utils.py` | Compliant S3 write (enforces all rules) |
-| `build_v3_parquet_table`, `write_parquet_v3_local` | `cli/parquet_v3_utils.py` | Compliant local atomic v3 write & `MAX(date)` lookup |
+| `download_usdm_klines`, `iter_usdm_klines`, `download_funding_rate`, `iter_funding_rate`, `next_kline_start` | `BinanceFuturesDownloader.py` | Pure-API UTC fetchers, retry/backoff, chunked iterators & calendar-aware resume |
+| `write_parquet_to_s3(df, path)` | `cli/s3_utils.py` | Compliant S3 write (delegates to `build_v3_parquet_table`: UTC `us` index + dict `yymm`) |
+| `ensure_utc`, `build_v3_parquet_table`, `write_parquet_v3_local` | `cli/parquet_v3_utils.py` | Compliant local atomic v3 write, UTC normalization & `MAX(date)` lookup |
+| `run_for_symbol(...)` | `cli/merge_parquet_prices_s3.py` | Schema-preserving S3 compaction across Spot, USD-M, and funding rate datasets |
 | `_shape_df(df, symbol, exchange)` | `cli/download_price_binance_s3.py` | Shapes raw Spot klines to spec |
 | `download_usdm_binance[_s3].py`, `download_funding_rate_binance[_s3].py` | `cli/` | Local & S3 CLIs for USD-M extended klines & funding rates |
 

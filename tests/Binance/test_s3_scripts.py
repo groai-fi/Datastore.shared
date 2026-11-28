@@ -16,19 +16,15 @@ No marker        → runs in every CI job; uses unittest.mock to avoid boto3/duc
 Run integration tests locally:
     pytest -m integration tests/Binance/test_s3_scripts.py
 """
+import contextlib
 import os
-import sys
-import shutil
-import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from io import StringIO
-from datetime import datetime, timezone, timedelta
-from pathlib import Path
-from unittest.mock import patch, MagicMock, call
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Unit tests — mocked; run in CI
@@ -248,12 +244,16 @@ class TestRemoveSymbolS3Mocked(unittest.TestCase):
         from groai_fi_datastore_shared.Binance.cli.remove_symbol_s3 import run
 
         mock_s3 = self._mock_s3_with_keys([])  # nothing found
-        with patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3._boto3_client",
-                   return_value=mock_s3):
-            with patch("sys.argv", self._argv("GHOST")):
-                with self.assertRaises(SystemExit) as ctx:
-                    run()
-                self.assertEqual(ctx.exception.code, 0)
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.remove_symbol_s3._boto3_client",
+                return_value=mock_s3,
+            ),
+            patch("sys.argv", self._argv("GHOST")),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            run()
+        self.assertEqual(ctx.exception.code, 0)
 
     def test_with_keys_calls_delete(self):
         from groai_fi_datastore_shared.Binance.cli.remove_symbol_s3 import run
@@ -261,12 +261,18 @@ class TestRemoveSymbolS3Mocked(unittest.TestCase):
         keys = ["prices/exchange=Binance/symbol=BTCUSDT/part.00000.parquet"]
         mock_s3 = self._mock_s3_with_keys(keys)
 
-        with patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3._boto3_client",
-                   return_value=mock_s3):
-            with patch("groai_fi_datastore_shared.Binance.cli.s3_utils._boto3_client",
-                       return_value=mock_s3):
-                with patch("sys.argv", self._argv("BTCUSDT")):
-                    run()
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.remove_symbol_s3._boto3_client",
+                return_value=mock_s3,
+            ),
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.s3_utils._boto3_client",
+                return_value=mock_s3,
+            ),
+            patch("sys.argv", self._argv("BTCUSDT")),
+        ):
+            run()
 
         mock_s3.delete_objects.assert_called_once()
 
@@ -277,15 +283,26 @@ class TestRemoveSymbolS3Mocked(unittest.TestCase):
         keys = ["prices/exchange=Binance/symbol=BTCUSDT/part.00000.parquet"]
         mock_s3 = self._mock_s3_with_keys(keys)
 
-        with patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3._boto3_client",
-                   return_value=mock_s3):
-            with patch("builtins.input", return_value="WRONG"):
-                with patch("sys.argv", ["binance-remove-symbol-s3",
-                                        "--symbol", "BTCUSDT",
-                                        "--bucket", "test-bucket"]):
-                    with self.assertRaises(SystemExit) as ctx:
-                        run()
-                    self.assertEqual(ctx.exception.code, 0)
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.remove_symbol_s3._boto3_client",
+                return_value=mock_s3,
+            ),
+            patch("builtins.input", return_value="WRONG"),
+            patch(
+                "sys.argv",
+                [
+                    "binance-remove-symbol-s3",
+                    "--symbol",
+                    "BTCUSDT",
+                    "--bucket",
+                    "test-bucket",
+                ],
+            ),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            run()
+        self.assertEqual(ctx.exception.code, 0)
 
         mock_s3.delete_objects.assert_not_called()
 
@@ -304,30 +321,42 @@ class TestListSymbolsS3Mocked(unittest.TestCase):
         from groai_fi_datastore_shared.Binance.cli.list_symbols_s3 import run
 
         # No symbols on S3
-        with patch("groai_fi_datastore_shared.Binance.cli.list_symbols_s3.list_s3_symbols",
-                   return_value=[]):
-            with patch("sys.argv", ["binance-list-symbols-s3",
-                                    "--bucket", "test-bucket"]):
-                with self.assertRaises(SystemExit) as ctx:
-                    run()
-                self.assertEqual(ctx.exception.code, 0)
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.list_symbols_s3.list_s3_symbols",
+                return_value=[],
+            ),
+            patch("sys.argv", ["binance-list-symbols-s3", "--bucket", "test-bucket"]),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            run()
+        self.assertEqual(ctx.exception.code, 0)
 
     def test_symbols_printed(self):
         from groai_fi_datastore_shared.Binance.cli.list_symbols_s3 import run
 
         captured = StringIO()
-        with patch("groai_fi_datastore_shared.Binance.cli.list_symbols_s3.list_s3_symbols",
-                   return_value=["BTCUSDT", "ETHUSDT"]):
-            with patch("groai_fi_datastore_shared.Binance.cli.list_symbols_s3.get_max_date_s3",
-                       return_value=datetime(2024, 4, 10, tzinfo=timezone.utc)):
-                with patch("groai_fi_datastore_shared.Binance.cli.list_symbols_s3.count_parts_s3",
-                           return_value=1):
-                    with patch("groai_fi_datastore_shared.Binance.cli.list_symbols_s3.configure_duckdb_s3",
-                               return_value=MagicMock()):
-                        with patch("sys.argv", ["binance-list-symbols-s3",
-                                                "--bucket", "test-bucket"]):
-                            with patch("sys.stdout", captured):
-                                run()
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.list_symbols_s3.list_s3_symbols",
+                return_value=["BTCUSDT", "ETHUSDT"],
+            ),
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.list_symbols_s3.get_max_date_s3",
+                return_value=datetime(2024, 4, 10, tzinfo=timezone.utc),
+            ),
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.list_symbols_s3.count_parts_s3",
+                return_value=1,
+            ),
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.list_symbols_s3.configure_duckdb_s3",
+                return_value=MagicMock(),
+            ),
+            patch("sys.argv", ["binance-list-symbols-s3", "--bucket", "test-bucket"]),
+            patch("sys.stdout", captured),
+        ):
+            run()
 
         output = captured.getvalue()
         self.assertIn("BTCUSDT", output)
@@ -336,14 +365,14 @@ class TestListSymbolsS3Mocked(unittest.TestCase):
     def test_missing_bucket_exits_nonzero(self):
         from groai_fi_datastore_shared.Binance.cli.list_symbols_s3 import run
 
-        with patch.dict(os.environ, {}, clear=True):
-            # Ensure S3_BUCKET_NAME is not set
-            env = {k: v for k, v in os.environ.items() if k != "S3_BUCKET_NAME"}
-            with patch.dict(os.environ, env, clear=True):
-                with patch("sys.argv", ["binance-list-symbols-s3"]):
-                    with self.assertRaises(SystemExit) as ctx:
-                        run()
-                    self.assertEqual(ctx.exception.code, 1)
+        env = {k: v for k, v in os.environ.items() if k != "S3_BUCKET_NAME"}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("sys.argv", ["binance-list-symbols-s3"]),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            run()
+        self.assertEqual(ctx.exception.code, 1)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -387,8 +416,11 @@ class TestSchemaContractUnit(unittest.TestCase):
 
     def test_shape_df_date_index_is_utc(self):
         """The date index must be a UTC-aware DatetimeTZDtype."""
-        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import _shape_df
         import pyarrow as pa
+
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import (
+            _shape_df,
+        )
 
         shaped = _shape_df(self._make_raw_klines(), symbol="BTCUSDT", exchange="Binance")
 
@@ -406,7 +438,9 @@ class TestSchemaContractUnit(unittest.TestCase):
 
     def test_shape_df_no_hive_columns(self):
         """exchange and symbol must not appear as data columns."""
-        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import _shape_df
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import (
+            _shape_df,
+        )
 
         shaped = _shape_df(self._make_raw_klines(), symbol="BTCUSDT", exchange="Binance")
 
@@ -417,35 +451,29 @@ class TestSchemaContractUnit(unittest.TestCase):
 
     # ------------------------------------------------------------------
     # Rule 2 — yymm dict-encoded  |  Rule 3 — no exchange/symbol in schema
-    # Rule 1 — date is Parquet index  |  Rule 4 — UTC timezone
+    # Rule 1 — date is Parquet index  |  Rule 4 — UTC timezone (us)
     # (full spec validation via a local temp Parquet file)
     # ------------------------------------------------------------------
 
     def test_write_path_produces_spec_compliant_schema(self):
         """
-        Replicate the write_parquet_to_s3 encoding logic and write to a local
-        temp file, then validate every rule from PRICE_PARQUET_V3_SPEC.md.
+        Exercise build_v3_parquet_table (used by write_parquet_to_s3) and write to a
+        local temp file, then validate every rule from PRICE_PARQUET_V3_SPEC.md.
         """
         import tempfile
+
         import pyarrow as pa
-        import pyarrow.compute as pc
         import pyarrow.parquet as pq
-        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import _shape_df
+
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import (
+            _shape_df,
+        )
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            build_v3_parquet_table,
+        )
 
         shaped = _shape_df(self._make_raw_klines(), symbol="BTCUSDT", exchange="Binance")
-
-        # ── Replicate write_parquet_to_s3 encoding (without the S3 transport) ─
-        working_df = shaped.copy()
-        if "yymm" in working_df.columns:
-            working_df["yymm"] = working_df["yymm"].astype(str)
-
-        table = pa.Table.from_pandas(working_df, preserve_index=True)
-
-        if "yymm" in table.schema.names:
-            idx = table.schema.get_field_index("yymm")
-            yymm_utf8 = table.column("yymm").cast(pa.utf8())
-            encoded   = pc.dictionary_encode(yymm_utf8)
-            table     = table.set_column(idx, pa.field("yymm", encoded.type), encoded)
+        table = build_v3_parquet_table(shaped)
 
         with tempfile.NamedTemporaryFile(suffix=".parquet", delete=False) as fh:
             tmp_path = fh.name
@@ -466,13 +494,15 @@ class TestSchemaContractUnit(unittest.TestCase):
             self.assertTrue(pa.types.is_dictionary(yymm_type),
                             f"yymm must be dictionary-encoded, got {yymm_type}")
 
-            # Rule 1 + Rule 4: date is Parquet-level index, UTC timestamp
+            # Rule 1 + Rule 4: date is Parquet-level index, UTC us timestamp
             # When preserve_index=True, 'date' appears in schema.names as the stored field
             self.assertIn("date", field_names,
                           "date must be stored as a Parquet field (as the index)")
             date_type = schema.field("date").type
             self.assertTrue(pa.types.is_timestamp(date_type),
                             f"date must be a timestamp type, got {date_type}")
+            self.assertEqual(date_type.unit, "us",
+                             f"date must use microsecond precision, got unit={date_type.unit}")
             self.assertEqual(str(date_type.tz), "UTC",
                              f"date must be UTC-tagged, got tz={date_type.tz}")
 
@@ -482,8 +512,7 @@ class TestSchemaContractUnit(unittest.TestCase):
             self.assertIn("date", index_columns,
                           "pandas metadata must mark 'date' as the index column")
         finally:
-            import os as _os
-            _os.unlink(tmp_path)
+            os.unlink(tmp_path)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -519,18 +548,15 @@ class TestDownloadPriceBinanceS3(unittest.TestCase):
         """Clean up test prefix after each test."""
         from groai_fi_datastore_shared.Binance.cli.s3_utils import delete_s3_prefix
         prefix = f"{self.PRICE_ROOT}/exchange={self.EXCHANGE}/symbol={self.SYMBOL}/"
-        try:
-            delete_s3_prefix(self.bucket, prefix)
-        except Exception:
-            pass  # best-effort cleanup
+        with contextlib.suppress(Exception):
+            delete_s3_prefix(self.bucket, prefix)  # best-effort cleanup
 
     def test_download_creates_part_file(self):
         """Fresh download should create at least one part file on S3."""
-        import duckdb
-        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import run_for_symbol
-        from groai_fi_datastore_shared.Binance.cli.s3_utils import (
-            configure_duckdb_s3, count_parts_s3, get_s3_glob,
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import (
+            run_for_symbol,
         )
+        from groai_fi_datastore_shared.Binance.cli.s3_utils import count_parts_s3
 
         start = datetime.now(tz=timezone.utc) - timedelta(days=2)
         rows = run_for_symbol(
@@ -552,9 +578,14 @@ class TestDownloadPriceBinanceS3(unittest.TestCase):
     def test_idempotent_download_does_not_duplicate(self):
         """Running download twice should not duplicate rows."""
         import duckdb
-        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import run_for_symbol
+
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import (
+            run_for_symbol,
+        )
         from groai_fi_datastore_shared.Binance.cli.s3_utils import (
-            configure_duckdb_s3, count_rows_s3, get_s3_glob,
+            configure_duckdb_s3,
+            count_rows_s3,
+            get_s3_glob,
         )
 
         start = datetime.now(tz=timezone.utc) - timedelta(days=2)
@@ -606,7 +637,8 @@ class TestMergeParquetS3(unittest.TestCase):
     def _upload_synthetic_parts(self, n_parts: int = 3):
         """Upload n spec-compliant synthetic part files and return total row count."""
         from groai_fi_datastore_shared.Binance.cli.s3_utils import (
-            get_s3_prefix, write_parquet_to_s3,
+            get_s3_prefix,
+            write_parquet_to_s3,
         )
         total_rows = 0
 
@@ -634,17 +666,21 @@ class TestMergeParquetS3(unittest.TestCase):
     def tearDown(self):
         from groai_fi_datastore_shared.Binance.cli.s3_utils import delete_s3_prefix
         prefix = f"{self.PRICE_ROOT}/exchange={self.EXCHANGE}/symbol={self.SYMBOL}/"
-        try:
+        with contextlib.suppress(Exception):
             delete_s3_prefix(self.bucket, prefix)
-        except Exception:
-            pass
 
     def test_merge_consolidates_parts_and_validates_row_count(self):
         """Merge should produce one part.00000.parquet and preserve every row."""
         import duckdb
-        from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import run_for_symbol
+
+        from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import (
+            run_for_symbol,
+        )
         from groai_fi_datastore_shared.Binance.cli.s3_utils import (
-            configure_duckdb_s3, count_rows_s3, count_parts_s3, get_s3_glob,
+            configure_duckdb_s3,
+            count_parts_s3,
+            count_rows_s3,
+            get_s3_glob,
         )
 
         expected_rows = self._upload_synthetic_parts(n_parts=3)
@@ -674,17 +710,14 @@ class TestMergeParquetS3(unittest.TestCase):
 
     def test_merge_raises_on_validation_failure(self):
         """If row counts mismatch, merge should raise RuntimeError and leave old parts intact."""
-        import duckdb
-        from groai_fi_datastore_shared.Binance.cli.s3_utils import (
-            configure_duckdb_s3, count_rows_s3,
-        )
-
         self._upload_synthetic_parts(n_parts=2)
 
         # Patch count_rows_s3 to return a wrong post-merge count, simulating corruption
         with patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_rows_s3",
                    side_effect=[120, 119]):   # pre=120, post=119 (mismatch)
-            from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import run_for_symbol
+            from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import (
+                run_for_symbol,
+            )
             with self.assertRaises(RuntimeError) as ctx:
                 run_for_symbol(
                     symbol=self.SYMBOL,
@@ -712,8 +745,12 @@ class TestListSymbolsS3Integration(unittest.TestCase):
     def test_list_after_upload_shows_symbol(self):
         """After uploading a synthetic part, the symbol should appear in the listing."""
         import duckdb
+
         from groai_fi_datastore_shared.Binance.cli.s3_utils import (
-            configure_duckdb_s3, get_s3_prefix, list_s3_symbols, delete_s3_prefix,
+            configure_duckdb_s3,
+            delete_s3_prefix,
+            get_s3_prefix,
+            list_s3_symbols,
         )
 
         symbol = "LISTTEST"
@@ -732,10 +769,8 @@ class TestListSymbolsS3Integration(unittest.TestCase):
             print(f"✓ Found {symbol} in listing: {symbols}")
         finally:
             prefix_str = f"{self.PRICE_ROOT}/exchange={self.EXCHANGE}/symbol={symbol}/"
-            try:
+            with contextlib.suppress(Exception):
                 delete_s3_prefix(self.bucket, prefix_str)
-            except Exception:
-                pass
 
 
 @pytest.mark.integration
@@ -754,10 +789,14 @@ class TestRemoveSymbolS3Integration(unittest.TestCase):
     def test_remove_deletes_prefix(self):
         """After removal, the symbol should not appear in listing."""
         import duckdb
-        from groai_fi_datastore_shared.Binance.cli.s3_utils import (
-            configure_duckdb_s3, get_s3_prefix, list_s3_symbols, delete_s3_prefix,
-        )
+
         from groai_fi_datastore_shared.Binance.cli.remove_symbol_s3 import run
+        from groai_fi_datastore_shared.Binance.cli.s3_utils import (
+            configure_duckdb_s3,
+            delete_s3_prefix,
+            get_s3_prefix,
+            list_s3_symbols,
+        )
 
         symbol = "REMOVETEST"
         try:
@@ -786,10 +825,8 @@ class TestRemoveSymbolS3Integration(unittest.TestCase):
             print(f"✓ {symbol} removed from S3 listing")
         finally:
             prefix_str = f"{self.PRICE_ROOT}/exchange={self.EXCHANGE}/symbol={symbol}/"
-            try:
+            with contextlib.suppress(Exception):
                 delete_s3_prefix(self.bucket, prefix_str)
-            except Exception:
-                pass
 
 
 if __name__ == "__main__":

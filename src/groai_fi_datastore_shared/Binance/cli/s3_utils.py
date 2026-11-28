@@ -7,9 +7,14 @@ All functions read credentials from environment variables:
     S3_ACCESS_KEY_ID
     S3_SECRET_ACCESS_KEY
 """
+from __future__ import annotations
+
 import os
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
 # ── DuckDB configuration ─────────────────────────────────────────────────────
@@ -19,7 +24,6 @@ def configure_duckdb_s3(con: Any) -> Any:
     Load the httpfs extension and configure S3-compatible credentials.
     Reads endpoint / key / secret from environment variables.
     """
-    import duckdb  # lazy import — only required when S3 operations are performed
     endpoint_raw = os.environ["S3_ENDPOINT_URL"]
     # Strip scheme so DuckDB receives only the host (e.g. t3.storageapi.dev)
     endpoint = endpoint_raw.replace("https://", "").replace("http://", "").rstrip("/")
@@ -71,14 +75,17 @@ def list_s3_symbols(bucket: str, price_root: str, exchange: str) -> list:
 
 # ── Date and count queries ───────────────────────────────────────────────────
 
-def get_max_date_s3(con: Any, s3_glob: str) -> Optional[datetime]:
+def get_max_date_s3(
+    con: Any, s3_glob: str, *, raise_on_error: bool = False
+) -> datetime | None:
     """
     Return the maximum date found across all parquet files matching s3_glob.
     Returns None if no files exist or all files are empty.
+    When raise_on_error=True, re-raises query/S3 errors instead of returning None.
     """
     try:
         row = con.execute(
-            f"SELECT MAX(date) FROM read_parquet('{s3_glob}')"
+            f"SELECT MAX(date) FROM read_parquet('{s3_glob}', union_by_name=true)"
         ).fetchone()
         val = row[0] if row else None
         if val is None:
@@ -88,17 +95,20 @@ def get_max_date_s3(con: Any, s3_glob: str) -> Optional[datetime]:
         # Fallback: integer nanosecond timestamp
         return datetime.fromtimestamp(float(val) / 1e9, tz=timezone.utc)
     except Exception:
+        if raise_on_error:
+            raise
         return None
 
 
-def count_rows_s3(con: Any, s3_glob: str) -> int:
+def count_rows_s3(con: Any, s3_glob: str, *, distinct_col: str | None = None) -> int:
     """
-    Return the total row count across all parquet files matching s3_glob.
+    Return the row count (or distinct count for distinct_col) across parquet files matching s3_glob.
     Used for merge validation.
     """
+    agg_expr = f'COUNT(DISTINCT "{distinct_col}")' if distinct_col else "COUNT(*)"
     try:
         row = con.execute(
-            f"SELECT COUNT(*) FROM read_parquet('{s3_glob}')"
+            f"SELECT {agg_expr} FROM read_parquet('{s3_glob}', union_by_name=true)"
         ).fetchone()
         return int(row[0]) if row else 0
     except Exception:
@@ -126,7 +136,7 @@ def count_parts_s3(bucket: str, price_root: str, exchange: str, symbol: str) -> 
 # ── Deletion helpers ─────────────────────────────────────────────────────────
 
 def list_part_keys(bucket: str, price_root: str, exchange: str, symbol: str,
-                   exclude: Optional[str] = None) -> list:
+                   exclude: str | None = None) -> list:
     """
     Return a list of S3 keys for all part.*.parquet objects under a symbol prefix.
     Optionally exclude one filename (e.g. 'part.00000.parquet' after merge).
@@ -189,7 +199,7 @@ def delete_s3_prefix(bucket: str, prefix: str) -> int:
 
 # ── Canonical S3 Parquet writer ──────────────────────────────────────────────
 
-def write_parquet_to_s3(df: "pd.DataFrame", s3_path: str) -> None:
+def write_parquet_to_s3(df: pd.DataFrame, s3_path: str) -> None:
     """
     Write a price DataFrame to S3 as a price_parquet_v3-compliant Parquet file.
 
@@ -208,38 +218,14 @@ def write_parquet_to_s3(df: "pd.DataFrame", s3_path: str) -> None:
         Full S3 URI, e.g.
         ``s3://bucket/prices_v3.parquet/exchange=Binance/symbol=BTCUSDT/part.00000.parquet``
     """
-    import pandas as pd
-    import pyarrow as pa
-    import pyarrow.compute as pc
     import pyarrow.parquet as pq
     import s3fs
 
-    # Guard: confirm spec contract before touching S3
-    assert df.index.name == "date", (
-        f"write_parquet_to_s3: DataFrame index must be named 'date', "
-        f"got '{df.index.name}'. Call df.set_index('date') first."
+    from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+        build_v3_parquet_table,
     )
-    for hive_col in ("exchange", "symbol"):
-        assert hive_col not in df.columns, (
-            f"write_parquet_to_s3: '{hive_col}' must NOT be a file column "
-            f"(it belongs in the Hive S3 path). Drop it before writing."
-        )
 
-    # Normalise yymm to plain str so PyArrow encodes it as utf8 not large_string
-    working_df = df.copy()
-    if "yymm" in working_df.columns:
-        working_df["yymm"] = working_df["yymm"].astype(str)
-
-    # Build PyArrow table — preserve_index=True stores date as a Parquet column
-    # with pandas index metadata so readers restore it as the index automatically
-    table = pa.Table.from_pandas(working_df, preserve_index=True)
-
-    # Dictionary-encode yymm (low-cardinality column — dramatically reduces file size)
-    if "yymm" in table.schema.names:
-        idx = table.schema.get_field_index("yymm")
-        yymm_utf8 = table.column("yymm").cast(pa.utf8())   # utf8 not large_string
-        encoded = pc.dictionary_encode(yymm_utf8)
-        table = table.set_column(idx, pa.field("yymm", encoded.type), encoded)
+    table = build_v3_parquet_table(df)
 
     fs = s3fs.S3FileSystem(
         endpoint_url=os.environ["S3_ENDPOINT_URL"],

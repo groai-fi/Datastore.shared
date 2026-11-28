@@ -101,6 +101,15 @@ class FileLock:
                 "message": f"Locked by process {os.getpid()}"
             }, f)
 
+    def refresh(self):
+        """Refresh lock file timestamp during long-running chunked writes."""
+        with open(self.lock_file, 'w') as f:
+            json.dump({
+                "pid": os.getpid(),
+                "timestamp": time.strftime('%Y-%m-%d %H:%M:%S'),
+                "message": f"Locked by process {os.getpid()}"
+            }, f)
+
     def release(self):
         if self.lock_file.exists():
             try:

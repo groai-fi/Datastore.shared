@@ -86,3 +86,14 @@ filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::UserWarning",
 ]
+
+[tool.ruff]
+target-version = "py39"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "SIM", "RUF"]
+ignore = [
+    "E501",   # line length handled pragmatically
+    "SIM108", # allow readable if/else blocks
+]

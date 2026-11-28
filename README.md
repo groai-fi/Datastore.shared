@@ -61,18 +61,18 @@ Run data engineering workflows directly onto a mounted drive via Dask and PyArro
 ```bash
 # 1. Download
 binance-download-price --symbol BTCUSDT --tframe 1m --path /path/to/prices_v3.parquet
-# 2. Merge shards
+# 2. Merge shards (Spot-only — DO NOT run on usdm_prices_v3.parquet or funding_rates_v3.parquet)
 binance-merge-parquet --exchange Binance --symbol BTCUSDT --path /path/to/prices_v3.parquet --interval_base 1m
-# 3. Auto-catchup all tracked symbols
+# 3. Auto-catchup all tracked symbols (Spot-only — prices_v3.parquet / exchange=Binance)
 binance-auto-update --exchange Binance --path /path/to/prices_v3.parquet --tframe 1m
 # 4. View tracked symbols
 binance-list-symbols --path /path/to/prices_v3.parquet
 # 5. Clean / remove
 binance-remove-symbol --symbol BTCUSDT --path /path/to/prices_v3.parquet --yes
 # 6. Download USD-M Futures extended klines (Parquet v3, exchange=BinanceUSDM)
-binance-download-usdm --symbol BTCUSDT --tframe 1m --path /path/to/usdm_prices_v3.parquet --start-date 2020/01/01
+binance-download-usdm --symbol BTCUSDT --tframe 1m --path /path/to/usdm_prices_v3.parquet --start-date 2020/01/01 --pause 0.15 --chunk-rows 100000
 # 7. Download USD-M Futures funding rates (Parquet v3, exchange=BinanceUSDM)
-binance-download-funding-rate --symbol BTCUSDT --path /path/to/funding_rates_v3.parquet --start-date 2019/09/01
+binance-download-funding-rate --symbol BTCUSDT --path /path/to/funding_rates_v3.parquet --start-date 2019/09/01 --pause 0.1 --chunk-rows 100000
 ```
 
 ### S3 Storage Commands (Native)
@@ -80,17 +80,20 @@ Run structurally identical commands operating directly on object storage leverag
 ```bash
 # S3 1. Download
 binance-download-price-s3 --symbol BTCUSDT --tframe 1m --bucket my-bucket
-# S3 2. Merge shards (Memory optimized via DuckDB)
+# S3 2. Merge shards (Memory optimized via DuckDB; preserves Spot, USD-M & funding schemas)
 binance-merge-parquet-s3 --exchange Binance --symbol BTCUSDT --bucket my-bucket
-# S3 3. Auto-catchup all tracking
+# e.g. compact USD-M klines or funding rates:
+# binance-merge-parquet-s3 --price-root usdm_prices_v3.parquet --exchange BinanceUSDM --symbol BTCUSDT --bucket my-bucket
+# binance-merge-parquet-s3 --price-root funding_rates_v3.parquet --exchange BinanceUSDM --symbol BTCUSDT --bucket my-bucket
+# S3 3. Auto-catchup all tracking (Spot-only — DO NOT run on usdm_prices_v3.parquet or funding_rates_v3.parquet)
 binance-auto-update-s3 --exchange Binance --bucket my-bucket --tframe 1m
 # S3 4. View S3 inventory
 binance-list-symbols-s3 --bucket my-bucket
 # S3 5. Clean / remove
 binance-remove-symbol-s3 --symbol BTCUSDT --bucket my-bucket --yes
-# S3 6. Download USD-M Futures extended klines
+# S3 6. Download USD-M Futures extended klines (supports --end-date, --pause, --chunk-rows)
 binance-download-usdm-s3 --symbol BTCUSDT --tframe 1m --bucket my-bucket --price-root usdm_prices_v3.parquet --start-date 2020/01/01 --exchange BinanceUSDM
-# S3 7. Download USD-M Futures funding rates
+# S3 7. Download USD-M Futures funding rates (supports --end-date, --pause, --chunk-rows)
 binance-download-funding-rate-s3 --symbol BTCUSDT --bucket my-bucket --funding-root funding_rates_v3.parquet --start-date 2019/09/01 --exchange BinanceUSDM
 ```
 

@@ -12,15 +12,19 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any
 
 from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
-    download_usdm_klines,
     interval_to_timedelta,
+    iter_usdm_klines,
+    next_kline_start,
 )
 from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+    ensure_utc,
     get_max_date_local,
     next_part_path,
     write_parquet_v3_local,
@@ -29,7 +33,7 @@ from groai_fi_datastore_shared.Binance.helper import FileLock
 from groai_fi_datastore_shared.Binance.utils import readable_error
 
 
-def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Download Binance USD-M Futures extended klines to local Parquet v3."
     )
@@ -48,20 +52,30 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Fallback start date YYYY/MM/DD when no local data exists (default: 2020/01/01)",
     )
     parser.add_argument(
+        "--end-date",
+        type=str,
+        default=None,
+        help="Optional end date YYYY/MM/DD (UTC midnight); defaults to current UTC time",
+    )
+    parser.add_argument(
         "--exchange",
         type=str,
         default="BinanceUSDM",
         help="Exchange partition label (default: BinanceUSDM)",
     )
-    return parser.parse_args(argv)
-
-
-def _ensure_utc(value: datetime) -> datetime:
-    return (
-        value.replace(tzinfo=timezone.utc)
-        if value.tzinfo is None
-        else value.astimezone(timezone.utc)
+    parser.add_argument(
+        "--pause",
+        type=float,
+        default=0.15,
+        help="Seconds to sleep between paginated API requests (default: 0.15)",
     )
+    parser.add_argument(
+        "--chunk-rows",
+        type=int,
+        default=100_000,
+        help="Flush a Parquet part file every N rows during backfills (default: 100000)",
+    )
+    return parser.parse_args(argv)
 
 
 def run_for_symbol(
@@ -72,10 +86,21 @@ def run_for_symbol(
     exchange: str = "BinanceUSDM",
     *,
     client: Any = None,
-    now: Optional[datetime] = None,
+    now: datetime | None = None,
+    pause: float = 0.0,
+    chunk_rows: int = 100_000,
+    limit: int = 1000,
+    include_unclosed: bool = False,
+    max_retries: int = 5,
+    retry_backoff: float = 1.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> int:
     """Incrementally download USD-M klines for one symbol to local Parquet v3."""
-    step = interval_to_timedelta(tframe)
+    if chunk_rows <= 0:
+        raise ValueError(f"chunk_rows must be > 0, got {chunk_rows}")
+    if pause < 0:
+        raise ValueError(f"pause must be >= 0, got {pause}")
+    interval_to_timedelta(tframe)
     symbol_dir = Path(root_path).expanduser() / f"exchange={exchange}" / f"symbol={symbol}"
     symbol_dir.mkdir(parents=True, exist_ok=True)
 
@@ -83,47 +108,73 @@ def run_for_symbol(
     logger.addHandler(logging.NullHandler())
 
     lock_file = symbol_dir / ".write.lock"
-    with FileLock(lock_file, logger, safety_buffer=0):
+    with FileLock(lock_file, logger, safety_buffer=0) as lock:
         existing_max = get_max_date_local(symbol_dir)
         if existing_max is not None:
-            start_dt = existing_max + step
+            start_dt = next_kline_start(existing_max, tframe)
             print(f"  [{symbol}] Resuming from local MAX(date): {existing_max} -> start: {start_dt}")
         else:
-            start_dt = _ensure_utc(start_date_fallback)
+            start_dt = ensure_utc(start_date_fallback)
             print(f"  [{symbol}] No local data found; starting from {start_dt}")
 
-        end_dt = _ensure_utc(now) if now is not None else datetime.now(tz=timezone.utc)
+        end_dt = ensure_utc(now) if now is not None else datetime.now(tz=timezone.utc)
         if start_dt >= end_dt:
             print(f"  [{symbol}] Already up to date")
             return 0
 
-        df = download_usdm_klines(
+        total_rows = 0
+        for chunk_df in iter_usdm_klines(
             symbol=symbol,
             interval=tframe,
             start_dt=start_dt,
             end_dt=end_dt,
             client=client,
+            limit=limit,
+            pause=pause,
+            chunk_rows=chunk_rows,
+            include_unclosed=include_unclosed,
+            max_retries=max_retries,
+            retry_backoff=retry_backoff,
             logger=logger,
-        )
-        if df.empty:
+            sleep_fn=sleep_fn,
+        ):
+            if chunk_df.empty:
+                continue
+            dest_path = next_part_path(symbol_dir)
+            write_parquet_v3_local(chunk_df, dest_path)
+            lock.refresh()
+            total_rows += len(chunk_df)
+            print(f"  [{symbol}] Wrote {len(chunk_df)} rows -> {dest_path}")
+
+        if total_rows == 0:
             print(f"  [{symbol}] No new data returned")
-            return 0
-
-        dest_path = next_part_path(symbol_dir)
-        write_parquet_v3_local(df, dest_path)
-        print(f"  [{symbol}] Wrote {len(df)} rows -> {dest_path}")
-        return len(df)
+        return total_rows
 
 
-def run(argv: Optional[Sequence[str]] = None) -> None:
+def run(argv: Sequence[str] | None = None) -> None:
     """Main entry point (registered as `binance-download-usdm` CLI)."""
     args = parse_arguments(argv)
+
+    if args.chunk_rows <= 0:
+        print(f"Error: --chunk-rows must be > 0, got {args.chunk_rows}.")
+        sys.exit(1)
+    if args.pause < 0:
+        print(f"Error: --pause must be >= 0, got {args.pause}.")
+        sys.exit(1)
 
     try:
         start_date_fallback = datetime.strptime(args.start_date, "%Y/%m/%d")
     except ValueError:
         print(f"Error: Invalid --start-date format '{args.start_date}'. Use YYYY/MM/DD.")
         sys.exit(1)
+
+    end_date_dt: datetime | None = None
+    if args.end_date is not None:
+        try:
+            end_date_dt = datetime.strptime(args.end_date, "%Y/%m/%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            print(f"Error: Invalid --end-date format '{args.end_date}'. Use YYYY/MM/DD.")
+            sys.exit(1)
 
     try:
         rows = run_for_symbol(
@@ -132,6 +183,9 @@ def run(argv: Optional[Sequence[str]] = None) -> None:
             root_path=args.path,
             start_date_fallback=start_date_fallback,
             exchange=args.exchange,
+            now=end_date_dt,
+            pause=args.pause,
+            chunk_rows=args.chunk_rows,
         )
         print(f"✓ {args.symbol}: {rows} USD-M kline rows written")
         sys.exit(0)

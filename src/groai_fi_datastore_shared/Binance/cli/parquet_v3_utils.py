@@ -6,12 +6,20 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+
+
+def ensure_utc(value: datetime) -> datetime:
+    """Return a timezone-aware UTC datetime (naive datetimes assumed UTC)."""
+    return (
+        value.replace(tzinfo=timezone.utc)
+        if value.tzinfo is None
+        else value.astimezone(timezone.utc)
+    )
 
 
 def build_v3_parquet_table(df: pd.DataFrame) -> pa.Table:
@@ -35,6 +43,13 @@ def build_v3_parquet_table(df: pd.DataFrame) -> pa.Table:
         working_df["yymm"] = working_df["yymm"].astype(str)
 
     table = pa.Table.from_pandas(working_df, preserve_index=True)
+
+    if "date" in table.schema.names:
+        date_idx = table.schema.get_field_index("date")
+        date_us = table.column("date").cast(pa.timestamp("us", tz="UTC"))
+        table = table.set_column(
+            date_idx, pa.field("date", pa.timestamp("us", tz="UTC")), date_us
+        )
 
     if "yymm" in table.schema.names:
         idx = table.schema.get_field_index("yymm")
@@ -66,7 +81,7 @@ def write_parquet_v3_local(df: pd.DataFrame, dest_path: Path) -> None:
         raise
 
 
-def get_max_date_local(symbol_dir: Path) -> Optional[datetime]:
+def get_max_date_local(symbol_dir: Path) -> datetime | None:
     """Return max UTC datetime across part.*.parquet in symbol_dir, or None."""
     if not symbol_dir.exists():
         return None
@@ -75,7 +90,7 @@ def get_max_date_local(symbol_dir: Path) -> Optional[datetime]:
     if not parts:
         return None
 
-    max_dt: Optional[datetime] = None
+    max_dt: datetime | None = None
     for part in parts:
         table = pq.read_table(part, columns=["date"])
         if table.num_rows == 0:
@@ -84,11 +99,7 @@ def get_max_date_local(symbol_dir: Path) -> Optional[datetime]:
         if val is None:
             continue
         if isinstance(val, datetime):
-            dt_utc = (
-                val.replace(tzinfo=timezone.utc)
-                if val.tzinfo is None
-                else val.astimezone(timezone.utc)
-            )
+            dt_utc = ensure_utc(val)
         else:
             dt_utc = pd.Timestamp(val, tz="UTC").to_pydatetime()
 
