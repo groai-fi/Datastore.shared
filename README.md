@@ -179,7 +179,7 @@ To release a new version:
 2. Update `CHANGELOG.md` (and `PRICE_PARQUET_V3_SPEC.md` if schemas or CLI contracts changed)
 3. Run `make lint && make test`
 4. Commit and push
-5. Tag: `git tag v0.3.0 && git push origin v0.3.0`
+5. Tag: `git tag v0.3.1 && git push origin v0.3.1`
 6. GitHub Actions will automatically build and publish to PyPI
 
 ---
