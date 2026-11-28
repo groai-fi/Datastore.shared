@@ -10,10 +10,12 @@ The initial data written to ``stashed-bento-3z1jiwv2yj7`` had three structural b
   3. ``exchange`` and ``symbol`` were duplicated in the file data even though they
      already live in the Hive S3 path.
 
-This script reads all existing parts per symbol via DuckDB (fast, parallel S3 reads),
-deduplicates and sorts by date, then writes a single clean ``part.00000.parquet``
-using PyArrow via ``write_parquet_to_s3`` (spec-compliant).  After a successful row-count
-validation, all old part files are deleted.
+This script snapshots existing part keys, reads all existing parts per symbol via DuckDB
+(fast, parallel S3 reads), deduplicates and sorts by date, writes a single clean
+``.staging.part.<ts_ms>.parquet`` via PyArrow (``write_parquet_to_s3``), validates both
+row count and ``MIN(date)``/``MAX(date)`` bounds against pre-backfill bounds, promotes to
+``part.00000.parquet`` via ``copy_s3_object``, re-verifies the promoted file, and only
+then deletes staging and the snapshotted old part files.
 
 Symbols processed (per user decision)
 --------------------------------------
@@ -21,13 +23,14 @@ BTCUSDT and ETHUSDT — the two symbols currently tracked in the new bucket.
 
 Safety model
 ------------
-1. Count unique dates pre-write (dedup-aware) via DuckDB.
-2. Write ``part.00000.parquet`` via ``write_parquet_to_s3``.
-3. Validate: post-write row count == pre-write unique-date count.
-4. On pass: delete all other part files (old, non-canonical parts).
-5. On fail: raise RuntimeError — old files are left intact.
-6. ``--dry-run``: prints counts, no S3 writes or deletes.
-7. ``--no-delete``: writes new file but leaves old parts (debug mode).
+1. Snapshot ``old_keys``, unique date count (dedup-aware), and ``MIN(date)``/``MAX(date)`` bounds via DuckDB.
+2. Deduplicate & sort in pandas, assert ``len(merged_df) == pre_dedup_count``, and write non-globbed ``.staging.part.<ts_ms>.parquet`` via ``write_parquet_to_s3``.
+3. Validate staging object via DuckDB: ``staging_count == pre_dedup_count`` AND ``(MIN(date), MAX(date))`` == pre-backfill bounds.
+4. Promote staging -> ``part.00000.parquet`` via ``copy_s3_object`` and re-verify ``post_count == pre_dedup_count``.
+5. On pass: delete staging and snapshotted old part files.
+6. On fail: raise ``RuntimeError`` with best-effort staging cleanup — old parts and ``part.00000.parquet`` remain intact.
+7. ``--dry-run``: prints counts, no S3 writes or deletes.
+8. ``--no-delete``: promotes ``part.00000.parquet`` and cleans up staging, skipping deletion of old parts (debug mode).
 
 Usage (installed CLI)
 ---------------------
@@ -56,10 +59,13 @@ import pandas as pd
 
 from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     _sql_quote,
+    _validate_bucket,
     configure_duckdb_s3,
     copy_s3_object,
     count_rows_s3,
     delete_s3_keys,
+    get_count_and_bounds_s3,
+    get_date_bounds_s3,
     get_s3_glob,
     get_s3_prefix,
     list_part_keys,
@@ -157,7 +163,7 @@ def run_for_symbol(
     # ── Step 1: Count unique dates (dedup-aware pre-count) ────────────────────
     try:
         pre_dedup_count = con.execute(
-            f"SELECT COUNT(DISTINCT date) FROM read_parquet({_sql_quote(s3_glob)})"
+            f"SELECT COUNT(DISTINCT date) FROM read_parquet({_sql_quote(s3_glob)}, union_by_name=true)"
         ).fetchone()[0]
     except Exception as e:
         print(f"  [{symbol}] No data found or read error: {e}. Skipping.")
@@ -175,6 +181,8 @@ def run_for_symbol(
         print(f"  [{symbol}] [DRY RUN] Would write {pre_dedup_count} rows → {merged_path}")
         return True
 
+    pre_min, pre_max = get_date_bounds_s3(con, s3_glob)
+
     # ── Step 2: Read all data via DuckDB, select canonical columns ────────────
     # Explicitly name columns so legacy files with exchange/symbol are handled.
     # yymm is recomputed from date to guarantee correctness regardless of what
@@ -184,7 +192,7 @@ def run_for_symbol(
         FROM (
             SELECT *,
                 ROW_NUMBER() OVER (PARTITION BY date ORDER BY date) AS _rn
-            FROM read_parquet({_sql_quote(s3_glob)})
+            FROM read_parquet({_sql_quote(s3_glob)}, union_by_name=true)
         )
         WHERE _rn = 1
         ORDER BY date
@@ -206,11 +214,16 @@ def run_for_symbol(
 
     # ── Step 3: Write spec-compliant staging object ──────────────────────────
     print(f"  [{symbol}] Writing {len(merged_df)} rows → {staging_path}")
-    write_parquet_to_s3(merged_df, staging_path)
+    try:
+        write_parquet_to_s3(merged_df, staging_path)
+    except Exception:
+        with contextlib.suppress(Exception):
+            delete_s3_keys(bucket, [staging_key], expected_prefix=key_prefix)
+        raise
 
     # ── Step 4: Validate staging object, promote, and re-verify canonical ───
     try:
-        staging_count = count_rows_s3(con, staging_path, raise_on_error=True)
+        staging_count, staging_min, staging_max = get_count_and_bounds_s3(con, staging_path)
     except Exception as exc:
         with contextlib.suppress(Exception):
             delete_s3_keys(bucket, [staging_key], expected_prefix=key_prefix)
@@ -219,20 +232,24 @@ def run_for_symbol(
             "Old parts and part.00000.parquet were NOT modified."
         ) from exc
 
-    if staging_count != pre_dedup_count:
+    if staging_count != pre_dedup_count or (staging_min, staging_max) != (pre_min, pre_max):
         with contextlib.suppress(Exception):
             delete_s3_keys(bucket, [staging_key], expected_prefix=key_prefix)
         raise RuntimeError(
             f"Backfill validation FAILED for {symbol}: "
-            f"expected {pre_dedup_count} unique rows, "
-            f"got {staging_count} in staging file {staging_filename}. "
+            f"staging_count={staging_count} (expected {pre_dedup_count}), "
+            f"staging_bounds=({staging_min}, {staging_max}) (expected ({pre_min}, {pre_max})). "
             "Old parts and part.00000.parquet were NOT modified."
         )
 
-    copy_s3_object(bucket, staging_key, canonical_key)
-
-    # ── Re-verify promoted part.00000.parquet ─────────────────────────────────
-    post_count = count_rows_s3(con, merged_path, raise_on_error=True)
+    try:
+        copy_s3_object(bucket, staging_key, canonical_key)
+        # ── Re-verify promoted part.00000.parquet ─────────────────────────────
+        post_count = count_rows_s3(con, merged_path, raise_on_error=True)
+    except Exception:
+        with contextlib.suppress(Exception):
+            delete_s3_keys(bucket, [staging_key], expected_prefix=key_prefix)
+        raise
     print(f"  [{symbol}] Post-write row count: {post_count}")
 
     if post_count != pre_dedup_count:
@@ -282,6 +299,12 @@ def run(argv=None):
 
     if not args.bucket:
         print("Error: S3 bucket not specified. Set --bucket or $S3_BUCKET_NAME.")
+        sys.exit(1)
+
+    try:
+        _validate_bucket(args.bucket)
+    except ValueError as e:
+        print(f"Error: {e}")
         sys.exit(1)
 
     mode = "[DRY RUN] " if args.dry_run else ""

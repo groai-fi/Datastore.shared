@@ -1501,6 +1501,50 @@ class TestS3UtilsValidationAndGuards(unittest.TestCase):
             keys = list_part_keys("bkt", "prices_v3.parquet", "Binance", "BTCUSDT", exclude="part.00000.parquet")
         self.assertEqual(keys, [f"{prefix}part.1704067200000.parquet"])
 
+    def test_zero_byte_symbol_directory_marker_allowed_only_with_matching_expected_prefix(self):
+        from groai_fi_datastore_shared.Binance.cli.s3_utils import (
+            delete_s3_prefix,
+            validate_symbol_scoped_keys,
+        )
+
+        btc_prefix = "prices_v3.parquet/exchange=Binance/symbol=BTCUSDT/"
+        eth_prefix = "prices_v3.parquet/exchange=Binance/symbol=ETHUSDT/"
+
+        # Exact symbol directory marker is permitted when expected_prefix explicitly matches
+        keys_with_marker = [btc_prefix, f"{btc_prefix}part.00000.parquet"]
+        self.assertEqual(
+            validate_symbol_scoped_keys(keys_with_marker, expected_prefix=btc_prefix),
+            keys_with_marker,
+        )
+
+        # Still rejected when expected_prefix is None, mismatched, or not symbol-scoped
+        for bad_keys, exp in (
+            ([btc_prefix], None),
+            ([btc_prefix], eth_prefix),
+            (["prices_v3.parquet/"], "prices_v3.parquet/"),
+            (["prices_v3.parquet/exchange=Binance/"], "prices_v3.parquet/exchange=Binance/"),
+        ):
+            with self.subTest(bad_keys=bad_keys, exp=exp), self.assertRaises(ValueError):
+                validate_symbol_scoped_keys(bad_keys, expected_prefix=exp)
+
+        mock_paginator = MagicMock()
+        mock_paginator.paginate.return_value = [
+            {"Contents": [{"Key": btc_prefix}, {"Key": f"{btc_prefix}part.00000.parquet"}]}
+        ]
+        mock_s3 = MagicMock()
+        mock_s3.get_paginator.return_value = mock_paginator
+        mock_s3.delete_objects.return_value = {"Errors": []}
+
+        with patch("groai_fi_datastore_shared.Binance.cli.s3_utils._boto3_client", return_value=mock_s3):
+            deleted = delete_s3_prefix("bkt", btc_prefix)
+
+        self.assertEqual(deleted, 2)
+        deleted_objs = mock_s3.delete_objects.call_args.kwargs["Delete"]["Objects"]
+        self.assertEqual(
+            deleted_objs,
+            [{"Key": btc_prefix}, {"Key": f"{btc_prefix}part.00000.parquet"}],
+        )
+
 
 class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
     """Offline unit tests for remove_symbol_s3 validation, --dry-run, and UTC date-range removal."""
@@ -1682,7 +1726,15 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
             )
             write_parquet_v3_local(df, sym_dir / "part.1.parquet")
             prefix = "prices_v3.parquet/exchange=Binance/symbol=BTCUSDT/"
+            copied_calls = []
             deleted_calls = []
+
+            def fake_copy(_bucket, src_key, dst_key):
+                self.assertTrue(src_key.startswith(prefix))
+                self.assertTrue(Path(src_key).name.startswith(".staging.part."))
+                self.assertTrue(dst_key.startswith(prefix))
+                copied_calls.append((src_key, dst_key))
+                shutil.copy2(sym_dir / Path(src_key).name, sym_dir / Path(dst_key).name)
 
             def fake_delete(_bucket, keys, expected_prefix=None):
                 deleted_calls.append((list(keys), expected_prefix))
@@ -1697,6 +1749,7 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_glob", return_value=str(sym_dir / "part.*.parquet")),
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.list_part_keys", return_value=[f"{prefix}part.1.parquet"]),
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.write_parquet_to_s3", side_effect=lambda d, p: write_parquet_v3_local(d, Path(p))),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.copy_s3_object", side_effect=fake_copy),
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=fake_delete),
                 ):
                     res = remove_date_range_for_symbol(
@@ -1717,7 +1770,11 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
             self.assertEqual(res["kept_rows"], 2)
             self.assertEqual(res["kept_rows"] + res["removed_rows"], res["original_rows"])
             self.assertEqual(res["deleted_keys"], 1)
-            self.assertEqual(deleted_calls, [([f"{prefix}part.1.parquet"], prefix)])
+            self.assertEqual(len(copied_calls), 1)
+            self.assertEqual(len(deleted_calls), 1)
+            self.assertEqual(deleted_calls[0][1], prefix)
+            self.assertEqual(deleted_calls[0][0], [f"{prefix}part.1.parquet", copied_calls[0][0]])
+            self.assertEqual(list(sym_dir.glob(".staging.part.*.parquet")), [])
             remaining = list(sym_dir.glob("part.*.parquet"))
             self.assertEqual(len(remaining), 1)
             self._assert_v3_compliant_file(remaining[0], ["yymm", "open", "high", "low", "close", "volume"])
@@ -1757,6 +1814,9 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
                 prefix = "prices_v3.parquet/exchange=Binance/symbol=BTCUSDT/"
                 deleted_calls = []
 
+                def fake_copy_sub(_bucket, src_key, dst_key, d=sym_dir):
+                    shutil.copy2(d / Path(src_key).name, d / Path(dst_key).name)
+
                 def fake_del(_bucket, keys, expected_prefix=None, d=sym_dir, calls=deleted_calls):
                     calls.append((list(keys), expected_prefix))
                     for k in keys:
@@ -1770,6 +1830,7 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
                         patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_glob", return_value=str(sym_dir / "part.*.parquet")),
                         patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.list_part_keys", return_value=[f"{prefix}part.1.parquet"]),
                         patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.write_parquet_to_s3", side_effect=lambda d, p: write_parquet_v3_local(d, Path(p))) as mock_write,
+                        patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.copy_s3_object", side_effect=fake_copy_sub),
                         patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=fake_del) as mock_del,
                     ):
                         res = remove_date_range_for_symbol(
@@ -1792,6 +1853,7 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
                 else:
                     self.assertEqual(res["kept_rows"], len(expected_closes))
                     self.assertEqual(res["kept_rows"] + res["removed_rows"], res["original_rows"])
+                self.assertEqual(list(sym_dir.glob(".staging.part.*.parquet")), [])
                 remaining = list(sym_dir.glob("part.*.parquet"))
                 self.assertEqual(len(remaining), 1)
                 self.assertEqual(list(pq.read_table(remaining[0]).to_pandas()["close"]), expected_closes)
@@ -1897,6 +1959,14 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
             remove_date_range_for_symbol,
         )
 
+        def _local_copy(d: Path, src_key: str, dst_key: str) -> None:
+            shutil.copy2(d / Path(src_key).name, d / Path(dst_key).name)
+
+        def _local_del(d: Path, keys: list[str]) -> int:
+            for k in keys:
+                (d / Path(k).name).unlink()
+            return len(keys)
+
         # 1. Legacy Spot file with exchange/symbol columns stripped on rewrite
         with tempfile.TemporaryDirectory() as tmpdir:
             sym_dir = Path(tmpdir)
@@ -1921,7 +1991,8 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_glob", return_value=str(sym_dir / "part.*.parquet")),
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.list_part_keys", return_value=[f"{prefix}part.1.parquet"]),
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.write_parquet_to_s3", side_effect=lambda d, p: write_parquet_v3_local(d, Path(p))),
-                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=lambda _b, keys, expected_prefix=None: [((sym_dir / Path(k).name).unlink()) for k in keys] and len(keys)),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.copy_s3_object", side_effect=lambda _b, src, dst, d=sym_dir: _local_copy(d, src, dst)),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=lambda _b, keys, expected_prefix=None, d=sym_dir: _local_del(d, keys)),
                 ):
                     remove_date_range_for_symbol(
                         bucket="bkt",
@@ -1935,6 +2006,7 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
                     )
             finally:
                 con.close()
+            self.assertEqual(list(sym_dir.glob(".staging.part.*.parquet")), [])
             remaining = list(sym_dir.glob("part.*.parquet"))
             self.assertEqual(len(remaining), 1)
             self._assert_v3_compliant_file(remaining[0], ["yymm", "open", "high", "low", "close", "volume"])
@@ -1957,7 +2029,8 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_glob", return_value=str(sym_dir / "part.*.parquet")),
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.list_part_keys", return_value=[f"{prefix}part.1.parquet"]),
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.write_parquet_to_s3", side_effect=lambda d, p: write_parquet_v3_local(d, Path(p))),
-                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=lambda _b, keys, expected_prefix=None: [((sym_dir / Path(k).name).unlink()) for k in keys] and len(keys)),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.copy_s3_object", side_effect=lambda _b, src, dst, d=sym_dir: _local_copy(d, src, dst)),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=lambda _b, keys, expected_prefix=None, d=sym_dir: _local_del(d, keys)),
                 ):
                     remove_date_range_for_symbol(
                         bucket="bkt",
@@ -1971,6 +2044,7 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
                     )
             finally:
                 con.close()
+            self.assertEqual(list(sym_dir.glob(".staging.part.*.parquet")), [])
             remaining = list(sym_dir.glob("part.*.parquet"))
             self.assertEqual(len(remaining), 1)
             expected_usdm_cols = [
@@ -2008,7 +2082,8 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_glob", return_value=str(sym_dir / "part.*.parquet")),
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.list_part_keys", return_value=[f"{prefix}part.1.parquet"]),
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.write_parquet_to_s3", side_effect=lambda d, p: write_parquet_v3_local(d, Path(p))),
-                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=lambda _b, keys, expected_prefix=None: [((sym_dir / Path(k).name).unlink()) for k in keys] and len(keys)),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.copy_s3_object", side_effect=lambda _b, src, dst, d=sym_dir: _local_copy(d, src, dst)),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=lambda _b, keys, expected_prefix=None, d=sym_dir: _local_del(d, keys)),
                 ):
                     remove_date_range_for_symbol(
                         bucket="bkt",
@@ -2022,6 +2097,7 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
                     )
             finally:
                 con.close()
+            self.assertEqual(list(sym_dir.glob(".staging.part.*.parquet")), [])
             remaining = list(sym_dir.glob("part.*.parquet"))
             self.assertEqual(len(remaining), 1)
             self._assert_v3_compliant_file(remaining[0], ["yymm", "funding_rate", "mark_price"])
@@ -2056,6 +2132,17 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
             part1 = sym_dir / "part.1.parquet"
             write_parquet_v3_local(df, part1)
             prefix = "prices_v3.parquet/exchange=Binance/symbol=BTCUSDT/"
+            deleted_calls = []
+
+            def fake_copy(_bucket, src_key, dst_key):
+                shutil.copy2(sym_dir / Path(src_key).name, sym_dir / Path(dst_key).name)
+
+            def fake_del(_bucket, keys, expected_prefix=None):
+                deleted_calls.append((list(keys), expected_prefix))
+                for k in keys:
+                    (sym_dir / Path(k).name).unlink(missing_ok=True)
+                return len(keys)
+
             con = duckdb.connect()
             try:
                 with (
@@ -2063,8 +2150,9 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_glob", return_value=str(sym_dir / "part.*.parquet")),
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.list_part_keys", return_value=[f"{prefix}part.1.parquet"]),
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.write_parquet_to_s3", side_effect=lambda d, p: write_parquet_v3_local(d, Path(p))),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.copy_s3_object", side_effect=fake_copy),
                     patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.count_rows_s3", return_value=0),
-                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys") as mock_del,
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=fake_del),
                     self.assertRaisesRegex(RuntimeError, "validation FAILED"),
                 ):
                     remove_date_range_for_symbol(
@@ -2080,8 +2168,257 @@ class TestRemoveSymbolS3DateRangeAndDryRun(unittest.TestCase):
             finally:
                 con.close()
 
-            mock_del.assert_not_called()
-            self.assertTrue(part1.exists())
+            self.assertEqual(len(deleted_calls), 1)
+            cleaned_keys, cleaned_prefix = deleted_calls[0]
+            self.assertEqual(cleaned_prefix, prefix)
+            self.assertNotIn(f"{prefix}part.1.parquet", cleaned_keys)
+            self.assertTrue(any(Path(k).name.startswith(".staging.part.") for k in cleaned_keys))
+            self.assertTrue(any(Path(k).name.startswith("part.") for k in cleaned_keys))
+            self.assertEqual([p.name for p in sorted(sym_dir.glob("*.parquet"))], ["part.1.parquet"])
+
+    def test_parse_utc_bound_python39_strict_iso_and_fractional_seconds(self):
+        from groai_fi_datastore_shared.Binance.cli.remove_symbol_s3 import (
+            _parse_utc_bound,
+            run,
+        )
+
+        # Malformed date-only + Z/offset or trailing dot must raise ValueError across Python 3.9+
+        for bad in (
+            "2026-01-01Z",
+            "2026-01-01z",
+            "2026-01-01+00:00",
+            "2026/01/01Z",
+            "2026-01-01T00:00.5Z",
+            "2026-01-01T00:00:00.",
+            "2026-01-01T00:00:00.1234567Z",
+        ):
+            for is_end in (False, True):
+                with self.subTest(bad=bad, is_end=is_end), self.assertRaises(ValueError):
+                    _parse_utc_bound(bad, is_end=is_end)
+
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3._boto3_client") as mock_rm_boto,
+            patch("groai_fi_datastore_shared.Binance.cli.s3_utils._boto3_client") as mock_s3_boto,
+            patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.duckdb.connect") as mock_duck,
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            run(["--symbol", "BTCUSDT", "--bucket", "bkt", "--end-date", "2026-01-01Z"])
+        self.assertEqual(ctx.exception.code, 1)
+        mock_rm_boto.assert_not_called()
+        mock_s3_boto.assert_not_called()
+        mock_duck.assert_not_called()
+
+        # Sub-second ISO-8601 fractional seconds & HH:MM without seconds must parse cleanly on Python 3.9+
+        self.assertEqual(
+            _parse_utc_bound("2026-01-01T00:00:00.5Z", is_end=True),
+            datetime(2026, 1, 1, 0, 0, 0, 500000, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            _parse_utc_bound("2026-01-01T00:00:00.1234Z", is_end=False),
+            datetime(2026, 1, 1, 0, 0, 0, 123400, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            _parse_utc_bound("2026-01-01T00:01Z", is_end=False),
+            datetime(2026, 1, 1, 0, 1, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            _parse_utc_bound("2026-01-01 02:00:00+02:00", is_end=True),
+            datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+        )
+
+    def test_date_range_staging_and_promotion_failure_leaves_no_live_corrupt_parts(self):
+        import duckdb
+
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            write_parquet_v3_local,
+        )
+        from groai_fi_datastore_shared.Binance.cli.remove_symbol_s3 import (
+            _parse_utc_bound,
+            remove_date_range_for_symbol,
+        )
+
+        prefix = "prices_v3.parquet/exchange=Binance/symbol=BTCUSDT/"
+        dates = pd.to_datetime(["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"], utc=True)
+        df = pd.DataFrame(
+            {
+                "yymm": ["2601", "2601"],
+                "open": [1.0, 2.0],
+                "high": [1.0, 2.0],
+                "low": [1.0, 2.0],
+                "close": [1.0, 2.0],
+                "volume": [10.0, 20.0],
+            },
+            index=pd.Index(dates, name="date"),
+        )
+
+        def _setup_dir(tmpdir: str) -> tuple[Path, list[tuple[list[str], str | None]]]:
+            sym_dir = Path(tmpdir)
+            write_parquet_v3_local(df, sym_dir / "part.1.parquet")
+            deleted_calls: list[tuple[list[str], str | None]] = []
+            return sym_dir, deleted_calls
+
+        def _fake_del(sym_dir: Path, deleted_calls: list[tuple[list[str], str | None]]):
+            def _inner(_bucket, keys, expected_prefix=None):
+                deleted_calls.append((list(keys), expected_prefix))
+                for k in keys:
+                    (sym_dir / Path(k).name).unlink(missing_ok=True)
+                return len(keys)
+            return _inner
+
+        con = duckdb.connect()
+        try:
+            # 1. Corrupt/truncated staging file -> fails before copy_s3_object, staging deleted, zero leaked parts
+            with tempfile.TemporaryDirectory() as tmpdir:
+                sym_dir, deleted_calls = _setup_dir(tmpdir)
+                mock_copy = MagicMock()
+                with (
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_prefix", return_value=str(sym_dir)),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_glob", return_value=str(sym_dir / "part.*.parquet")),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.list_part_keys", return_value=[f"{prefix}part.1.parquet"]),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.write_parquet_to_s3", side_effect=lambda _d, p: Path(p).write_bytes(b"corrupt")),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.copy_s3_object", mock_copy),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=_fake_del(sym_dir, deleted_calls)),
+                    self.assertRaisesRegex(RuntimeError, "validation FAILED"),
+                ):
+                    remove_date_range_for_symbol(
+                        "bkt", "prices_v3.parquet", "Binance", "BTCUSDT",
+                        start_dt=_parse_utc_bound("2026/01/02", is_end=False),
+                        end_dt=_parse_utc_bound("2026/01/02", is_end=True),
+                        assume_yes=True, con=con,
+                    )
+                mock_copy.assert_not_called()
+                self.assertEqual([p.name for p in sym_dir.glob("*.parquet")], ["part.1.parquet"])
+                self.assertEqual(len(deleted_calls), 1)
+                self.assertTrue(Path(deleted_calls[0][0][0]).name.startswith(".staging.part."))
+
+            # 2. Staging bounds mismatch (same row count, shifted timestamp) -> fails before copy_s3_object
+            with tempfile.TemporaryDirectory() as tmpdir:
+                sym_dir, deleted_calls = _setup_dir(tmpdir)
+                shifted_df = df.iloc[:1].copy()
+                shifted_df.index = pd.DatetimeIndex(
+                    [datetime(2025, 12, 31, 0, 0, tzinfo=timezone.utc)], name="date"
+                )
+                mock_copy = MagicMock()
+                with (
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_prefix", return_value=str(sym_dir)),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_glob", return_value=str(sym_dir / "part.*.parquet")),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.list_part_keys", return_value=[f"{prefix}part.1.parquet"]),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.write_parquet_to_s3", side_effect=lambda _d, p: write_parquet_v3_local(shifted_df, Path(p))),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.copy_s3_object", mock_copy),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=_fake_del(sym_dir, deleted_calls)),
+                    self.assertRaisesRegex(RuntimeError, "validation FAILED"),
+                ):
+                    remove_date_range_for_symbol(
+                        "bkt", "prices_v3.parquet", "Binance", "BTCUSDT",
+                        start_dt=_parse_utc_bound("2026/01/02", is_end=False),
+                        end_dt=_parse_utc_bound("2026/01/02", is_end=True),
+                        assume_yes=True, con=con,
+                    )
+                mock_copy.assert_not_called()
+                self.assertEqual([p.name for p in sym_dir.glob("*.parquet")], ["part.1.parquet"])
+
+            # 3. copy_s3_object raises -> cleans up staging
+            with tempfile.TemporaryDirectory() as tmpdir:
+                sym_dir, deleted_calls = _setup_dir(tmpdir)
+                with (
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_prefix", return_value=str(sym_dir)),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_glob", return_value=str(sym_dir / "part.*.parquet")),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.list_part_keys", return_value=[f"{prefix}part.1.parquet"]),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.write_parquet_to_s3", side_effect=lambda d, p: write_parquet_v3_local(d, Path(p))),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.copy_s3_object", side_effect=OSError("S3 copy 503")),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=_fake_del(sym_dir, deleted_calls)),
+                    self.assertRaisesRegex(OSError, "S3 copy 503"),
+                ):
+                    remove_date_range_for_symbol(
+                        "bkt", "prices_v3.parquet", "Binance", "BTCUSDT",
+                        start_dt=_parse_utc_bound("2026/01/02", is_end=False),
+                        end_dt=_parse_utc_bound("2026/01/02", is_end=True),
+                        assume_yes=True, con=con,
+                    )
+                self.assertEqual([p.name for p in sym_dir.glob("*.parquet")], ["part.1.parquet"])
+                self.assertEqual(len(deleted_calls), 1)
+                self.assertTrue(Path(deleted_calls[0][0][0]).name.startswith(".staging.part."))
+
+            # 4. Post-promotion count_rows_s3 raises -> deletes BOTH new_key & staging_key, leaving part.1.parquet intact
+            with tempfile.TemporaryDirectory() as tmpdir:
+                sym_dir, deleted_calls = _setup_dir(tmpdir)
+                with (
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_prefix", return_value=str(sym_dir)),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.get_s3_glob", return_value=str(sym_dir / "part.*.parquet")),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.list_part_keys", return_value=[f"{prefix}part.1.parquet"]),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.write_parquet_to_s3", side_effect=lambda d, p: write_parquet_v3_local(d, Path(p))),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.copy_s3_object", side_effect=lambda _b, src, dst, d=sym_dir: shutil.copy2(d / Path(src).name, d / Path(dst).name)),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.count_rows_s3", side_effect=RuntimeError("S3 read corrupt")),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.delete_s3_keys", side_effect=_fake_del(sym_dir, deleted_calls)),
+                    self.assertRaisesRegex(RuntimeError, "validation FAILED"),
+                ):
+                    remove_date_range_for_symbol(
+                        "bkt", "prices_v3.parquet", "Binance", "BTCUSDT",
+                        start_dt=_parse_utc_bound("2026/01/02", is_end=False),
+                        end_dt=_parse_utc_bound("2026/01/02", is_end=True),
+                        assume_yes=True, con=con,
+                    )
+                self.assertEqual([p.name for p in sym_dir.glob("*.parquet")], ["part.1.parquet"])
+                self.assertEqual(len(deleted_calls), 1)
+                self.assertEqual(len(deleted_calls[0][0]), 2)
+                self.assertNotIn(f"{prefix}part.1.parquet", deleted_calls[0][0])
+        finally:
+            con.close()
+
+    def test_whole_symbol_bucket_prevalidation_folder_marker_and_partial_delete_exit_code(self):
+        from groai_fi_datastore_shared.Binance.cli.remove_symbol_s3 import run
+
+        # 1. Invalid bucket in both whole-symbol and date-range mode exits 1 before boto3 or DuckDB
+        for extra in ([], ["--start-date", "2026/01/01"]):
+            for bad_bucket in ("bad/bucket", "bad bucket"):
+                with (
+                    self.subTest(bad_bucket=bad_bucket, extra=extra),
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3._boto3_client") as mock_rm_boto,
+                    patch("groai_fi_datastore_shared.Binance.cli.s3_utils._boto3_client") as mock_s3_boto,
+                    patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3.duckdb.connect") as mock_duck,
+                    self.assertRaises(SystemExit) as ctx,
+                ):
+                    run(["--symbol", "BTCUSDT", "--bucket", bad_bucket, "--yes", *extra])
+                self.assertEqual(ctx.exception.code, 1)
+                mock_rm_boto.assert_not_called()
+                mock_s3_boto.assert_not_called()
+                mock_duck.assert_not_called()
+
+        # 2. Whole-symbol deletion with 0-byte directory marker + part object succeeds cleanly
+        prefix = "prices_v3.parquet/exchange=Binance/symbol=BTCUSDT/"
+        keys_with_marker = [prefix, f"{prefix}part.00000.parquet"]
+        mock_paginator = MagicMock()
+        mock_paginator.paginate.return_value = [{"Contents": [{"Key": k} for k in keys_with_marker]}]
+        mock_s3 = MagicMock()
+        mock_s3.get_paginator.return_value = mock_paginator
+        mock_s3.delete_objects.return_value = {"Errors": []}
+
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3._boto3_client", return_value=mock_s3),
+            patch("groai_fi_datastore_shared.Binance.cli.s3_utils._boto3_client", return_value=mock_s3),
+        ):
+            run(["--symbol", "BTCUSDT", "--bucket", "test-bucket", "--yes"])
+        self.assertEqual(
+            mock_s3.delete_objects.call_args.kwargs["Delete"]["Objects"],
+            [{"Key": k} for k in keys_with_marker],
+        )
+
+        # 3. Partial batch failure (deleted < len(keys)) must exit 1 instead of printing success
+        mock_s3.delete_objects.return_value = {
+            "Errors": [{"Key": f"{prefix}part.00000.parquet", "Message": "AccessDenied"}]
+        }
+        captured = StringIO()
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.remove_symbol_s3._boto3_client", return_value=mock_s3),
+            patch("groai_fi_datastore_shared.Binance.cli.s3_utils._boto3_client", return_value=mock_s3),
+            patch("sys.stdout", captured),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            run(["--symbol", "BTCUSDT", "--bucket", "test-bucket", "--yes"])
+        self.assertEqual(ctx.exception.code, 1)
+        out = captured.getvalue()
+        self.assertIn("incomplete", out)
+        self.assertNotIn("✓ Deleted", out)
 
 
 class TestStagingPromotionAndBackfillSnapshotUnit(unittest.TestCase):
@@ -2259,6 +2596,142 @@ class TestStagingPromotionAndBackfillSnapshotUnit(unittest.TestCase):
                 self.assertTrue((sym_dir / "part.00000.parquet").exists())
         finally:
             con.close()
+
+    def test_backfill_staging_bounds_mismatch_aborts_before_promote_and_cleans_staging(self):
+        import duckdb
+
+        from groai_fi_datastore_shared.Binance.cli.backfill_fix_s3 import run_for_symbol
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            write_parquet_v3_local,
+        )
+
+        con = duckdb.connect()
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                sym_dir = Path(tmpdir)
+                canonical = sym_dir / "part.00000.parquet"
+                part1 = sym_dir / "part.1.parquet"
+                write_parquet_v3_local(self._make_spot_df("2026-01-01T00:00:00Z", 100.0), canonical)
+                write_parquet_v3_local(self._make_spot_df("2026-01-01T00:01:00Z", 101.0), part1)
+                orig_canonical_bytes = canonical.read_bytes()
+                prefix = "prices_v3.parquet/exchange=Binance/symbol=BTCUSDT/"
+                deleted_batches = []
+                mock_copy = MagicMock()
+
+                shifted_df = pd.concat([
+                    self._make_spot_df("2025-12-31T00:00:00Z", 100.0),
+                    self._make_spot_df("2025-12-31T00:01:00Z", 101.0),
+                ])
+
+                def fake_del(_bucket, keys, expected_prefix=None):
+                    deleted_batches.append((list(keys), expected_prefix))
+                    for k in keys:
+                        (sym_dir / Path(k).name).unlink(missing_ok=True)
+                    return len(keys)
+
+                with (
+                    patch("groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.get_s3_prefix", return_value=str(sym_dir)),
+                    patch("groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.get_s3_glob", return_value=str(sym_dir / "part.*.parquet")),
+                    patch("groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.list_part_keys", return_value=[f"{prefix}part.1.parquet"]),
+                    patch("groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.write_parquet_to_s3", side_effect=lambda _d, p: write_parquet_v3_local(shifted_df, Path(p))),
+                    patch("groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.copy_s3_object", mock_copy),
+                    patch("groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.delete_s3_keys", side_effect=fake_del),
+                    self.assertRaisesRegex(RuntimeError, "validation FAILED"),
+                ):
+                    run_for_symbol("BTCUSDT", "bkt", "prices_v3.parquet", "Binance", con=con)
+
+                mock_copy.assert_not_called()
+                self.assertEqual(canonical.read_bytes(), orig_canonical_bytes)
+                self.assertTrue(part1.exists())
+                self.assertEqual(len(deleted_batches), 1)
+                self.assertTrue(Path(deleted_batches[0][0][0]).name.startswith(".staging.part."))
+                self.assertEqual(list(sym_dir.glob(".staging.part.*.parquet")), [])
+        finally:
+            con.close()
+
+    def test_merge_and_backfill_clean_up_staging_when_copy_or_post_verify_raises(self):
+        import duckdb
+
+        from groai_fi_datastore_shared.Binance.cli.backfill_fix_s3 import (
+            run_for_symbol as run_backfill,
+        )
+        from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import (
+            run_for_symbol as run_merge,
+        )
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            write_parquet_v3_local,
+        )
+
+        prefix = "prices_v3.parquet/exchange=Binance/symbol=BTCUSDT/"
+        df1 = self._make_spot_df("2026-01-01T00:00:00Z", 100.0)
+        df2 = self._make_spot_df("2026-01-01T00:01:00Z", 101.0)
+
+        for target in ("merge", "backfill"):
+            for exc_stage in ("copy", "post_count"):
+                with self.subTest(target=target, exc_stage=exc_stage), tempfile.TemporaryDirectory() as tmpdir:
+                    sym_dir = Path(tmpdir)
+                    canonical = sym_dir / "part.00000.parquet"
+                    part1 = sym_dir / "part.1.parquet"
+                    write_parquet_v3_local(df1, canonical)
+                    write_parquet_v3_local(df2, part1)
+                    orig_canonical = canonical.read_bytes()
+                    deleted_batches = []
+
+                    def fake_del(_bucket, keys, expected_prefix=None, d=sym_dir, batches=deleted_batches):
+                        batches.append((list(keys), expected_prefix))
+                        for k in keys:
+                            (d / Path(k).name).unlink(missing_ok=True)
+                        return len(keys)
+
+                    def fake_copy(_bucket, src_key, dst_key, d=sym_dir, stage=exc_stage):
+                        if stage == "copy":
+                            raise OSError("copy 503")
+                        shutil.copy2(d / Path(src_key).name, d / Path(dst_key).name)
+
+                    mod = (
+                        "groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3"
+                        if target == "merge"
+                        else "groai_fi_datastore_shared.Binance.cli.backfill_fix_s3"
+                    )
+                    patches = [
+                        patch(f"{mod}.get_s3_prefix", return_value=str(sym_dir)),
+                        patch(f"{mod}.get_s3_glob", return_value=str(sym_dir / "part.*.parquet")),
+                        patch(f"{mod}.list_part_keys", return_value=[f"{prefix}part.1.parquet"]),
+                        patch(f"{mod}.write_parquet_to_s3", side_effect=lambda d, p: write_parquet_v3_local(d, Path(p))),
+                        patch(f"{mod}.copy_s3_object", side_effect=fake_copy),
+                        patch(f"{mod}.delete_s3_keys", side_effect=fake_del),
+                    ]
+                    if target == "merge":
+                        patches.append(patch(f"{mod}.configure_duckdb_s3", side_effect=lambda c: c))
+                        patches.append(patch(f"{mod}.count_parts_s3", return_value=2))
+                        if exc_stage == "post_count":
+                            patches.append(patch(f"{mod}.count_rows_s3", side_effect=[2, RuntimeError("verify 503")]))
+                    else:
+                        if exc_stage == "post_count":
+                            patches.append(patch(f"{mod}.count_rows_s3", side_effect=[2, RuntimeError("verify 503")]))
+
+                    con = duckdb.connect()
+                    try:
+                        with contextlib.ExitStack() as stack:
+                            for p in patches:
+                                stack.enter_context(p)
+                            expected_exc = OSError if exc_stage == "copy" else RuntimeError
+                            with self.assertRaises(expected_exc):
+                                if target == "merge":
+                                    run_merge("BTCUSDT", "bkt", "prices_v3.parquet", "Binance")
+                                else:
+                                    run_backfill("BTCUSDT", "bkt", "prices_v3.parquet", "Binance", con=con)
+                    finally:
+                        con.close()
+
+                    self.assertEqual(len(deleted_batches), 1)
+                    self.assertEqual(len(deleted_batches[0][0]), 1)
+                    self.assertTrue(Path(deleted_batches[0][0][0]).name.startswith(".staging.part."))
+                    self.assertEqual(list(sym_dir.glob(".staging.part.*.parquet")), [])
+                    self.assertTrue(part1.exists())
+                    self.assertTrue(canonical.exists())
+                    if exc_stage == "copy":
+                        self.assertEqual(canonical.read_bytes(), orig_canonical)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

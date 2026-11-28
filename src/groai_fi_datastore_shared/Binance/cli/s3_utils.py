@@ -211,6 +211,10 @@ def validate_symbol_scoped_keys(
     """
     Validate that every key belongs to the exact same validated symbol prefix
     (<root>/exchange=<X>/symbol=<Y>/<object>) and matches expected_prefix if given.
+
+    When expected_prefix is explicitly provided (already validated as a symbol-scoped
+    prefix), an exact 0-byte directory marker key equal to expected_prefix is also
+    permitted so whole-symbol deletions handle S3 folder markers safely.
     """
     if expected_prefix is not None:
         validate_symbol_scoped_prefix(expected_prefix)
@@ -220,7 +224,10 @@ def validate_symbol_scoped_keys(
     first_prefix: str | None = None
     validated: list[str] = []
     for key in keys:
-        key_prefix = _extract_symbol_prefix_from_key(key)
+        if expected_prefix is not None and key == expected_prefix:
+            key_prefix = expected_prefix
+        else:
+            key_prefix = _extract_symbol_prefix_from_key(key)
         if first_prefix is None:
             first_prefix = key_prefix
         elif key_prefix != first_prefix:
@@ -281,6 +288,15 @@ def list_s3_symbols(bucket: str, price_root: str, exchange: str) -> list:
 
 # ── Date and count queries ───────────────────────────────────────────────────
 
+def _normalize_duckdb_dt(val: object) -> datetime | None:
+    """Normalize a DuckDB timestamp or integer-nanosecond value to a UTC-aware datetime."""
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.replace(tzinfo=timezone.utc) if val.tzinfo is None else val.astimezone(timezone.utc)
+    return datetime.fromtimestamp(float(val) / 1e9, tz=timezone.utc)
+
+
 def get_max_date_s3(
     con: Any, s3_glob: str, *, raise_on_error: bool = False
 ) -> datetime | None:
@@ -294,12 +310,7 @@ def get_max_date_s3(
             f"SELECT MAX(date) FROM read_parquet({_sql_quote(s3_glob)}, union_by_name=true)"
         ).fetchone()
         val = row[0] if row else None
-        if val is None:
-            return None
-        if isinstance(val, datetime):
-            return val.replace(tzinfo=timezone.utc) if val.tzinfo is None else val.astimezone(timezone.utc)
-        # Fallback: integer nanosecond timestamp
-        return datetime.fromtimestamp(float(val) / 1e9, tz=timezone.utc)
+        return _normalize_duckdb_dt(val)
     except Exception:
         if raise_on_error:
             raise
@@ -328,6 +339,32 @@ def count_rows_s3(
         if raise_on_error:
             raise
         return 0
+
+
+def get_date_bounds_s3(
+    con: Any,
+    s3_path_or_glob: str,
+) -> tuple[datetime | None, datetime | None]:
+    """Return (MIN(date), MAX(date)) as UTC-aware datetimes across s3_path_or_glob."""
+    row = con.execute(
+        f"SELECT MIN(date), MAX(date) FROM read_parquet({_sql_quote(s3_path_or_glob)}, union_by_name=true)"
+    ).fetchone()
+    if not row:
+        return None, None
+    return _normalize_duckdb_dt(row[0]), _normalize_duckdb_dt(row[1])
+
+
+def get_count_and_bounds_s3(
+    con: Any,
+    s3_path_or_glob: str,
+) -> tuple[int, datetime | None, datetime | None]:
+    """Return (COUNT(*), MIN(date), MAX(date)) for staging validation."""
+    row = con.execute(
+        f"SELECT COUNT(*), MIN(date), MAX(date) FROM read_parquet({_sql_quote(s3_path_or_glob)}, union_by_name=true)"
+    ).fetchone()
+    if not row:
+        return 0, None, None
+    return int(row[0]), _normalize_duckdb_dt(row[1]), _normalize_duckdb_dt(row[2])
 
 
 def count_parts_s3(bucket: str, price_root: str, exchange: str, symbol: str) -> int:

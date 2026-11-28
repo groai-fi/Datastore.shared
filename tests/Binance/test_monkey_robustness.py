@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import random
+import shutil
 import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
@@ -961,6 +962,10 @@ class TestParquetV3WriteAndDuckDbMergeChaos:
                 in_win = (full_expected.index >= pd.Timestamp(start_dt)) & (full_expected.index <= pd.Timestamp(end_dt))
                 expected_kept = full_expected.loc[~in_win]
 
+                def _local_copy(bucket: str, src_key: str, dst_key: str, _dir=sym_dir) -> None:
+                    s3_utils.validate_symbol_scoped_keys([src_key, dst_key], expected_prefix=key_prefix)
+                    shutil.copy2(_dir / Path(src_key).name, _dir / Path(dst_key).name)
+
                 def _local_delete(bucket: str, keys: list[str], *, expected_prefix: str | None = None, _dir=sym_dir) -> int:
                     validated = s3_utils.validate_symbol_scoped_keys(keys, expected_prefix=expected_prefix)
                     for k in validated:
@@ -983,6 +988,7 @@ class TestParquetV3WriteAndDuckDbMergeChaos:
                         "write_parquet_to_s3",
                         side_effect=lambda df, dest: write_parquet_v3_local(df, Path(dest)),
                     ),
+                    patch.object(remove_symbol_s3, "copy_s3_object", side_effect=_local_copy),
                     patch.object(remove_symbol_s3, "delete_s3_keys", side_effect=_local_delete),
                 ):
                     summary = remove_symbol_s3.remove_date_range_for_symbol(
@@ -996,6 +1002,10 @@ class TestParquetV3WriteAndDuckDbMergeChaos:
                         assume_yes=True,
                         con=raw_con,
                     )
+
+                assert list(sym_dir.glob(".staging.part.*.parquet")) == [], (
+                    f"[seed={seed}] leaked staging files: {list(sym_dir.glob('.staging.part.*.parquet'))}"
+                )
 
                 assert summary["original_rows"] == len(full_expected), f"[seed={seed}] original_rows mismatch"
                 assert summary["kept_rows"] + summary["removed_rows"] == summary["original_rows"], (

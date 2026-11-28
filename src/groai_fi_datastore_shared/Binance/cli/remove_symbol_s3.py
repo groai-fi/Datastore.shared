@@ -9,7 +9,8 @@ and the dataset's `price_parquet_v3` schema.
 
 Safety model
 ------------
-- Validates `--price-root`, `--exchange`, and `--symbol` upfront (exit 1 on bad input)
+- Validates `--bucket`, `--price-root`, `--exchange`, and `--symbol` upfront (exit 1 on bad input)
+- Date-range rewrites stage to `.staging.part.<ts_ms>.parquet`, validate count + UTC bounds, promote via `copy_s3_object`, and re-verify before deleting old parts (with best-effort staging/partial cleanup on error)
 - Without --yes: lists the scope/objects to be deleted and prompts for confirmation
 - With --yes:    deletes immediately (for scripted / cron use)
 - With --dry-run: previews affected scope, counts, and objects without modifying S3
@@ -34,6 +35,7 @@ Required env vars:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import sys
@@ -47,11 +49,15 @@ import pandas as pd
 
 from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     _boto3_client,
+    _normalize_duckdb_dt,
     _sql_ident,
     _sql_quote,
+    _validate_bucket,
     configure_duckdb_s3,
+    copy_s3_object,
     count_rows_s3,
     delete_s3_keys,
+    get_count_and_bounds_s3,
     get_s3_glob,
     get_s3_prefix,
     list_part_keys,
@@ -65,6 +71,13 @@ from groai_fi_datastore_shared.Binance.utils import readable_error
 _PART_ID_REGEX = r"part\.(\d+)\.parquet$"
 _DATE_ONLY_SLASH_RE = re.compile(r"^\d{4}/\d{2}/\d{2}$")
 _DATE_ONLY_DASH_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ISO_DATETIME_RE = re.compile(
+    r"^(?P<date>\d{4}-\d{2}-\d{2})"
+    r"[Tt ]"
+    r"(?P<hm>\d{2}:\d{2})"
+    r"(?::(?P<sec>\d{2})(?:\.(?P<frac>\d{1,6}))?)?"
+    r"(?P<tz>[Zz]|[+-]\d{2}:\d{2})?$"
+)
 
 
 # ── Date parsing helpers ─────────────────────────────────────────────────────
@@ -100,8 +113,22 @@ def _parse_utc_bound(raw: str, *, is_end: bool) -> datetime:
                 dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
             return dt
 
-        iso_text = f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text
-        dt = datetime.fromisoformat(iso_text)
+        match = _ISO_DATETIME_RE.fullmatch(text)
+        if match is None:
+            raise ValueError(f"Malformed ISO-8601 timestamp: {raw!r}")
+
+        base = f"{match.group('date')}T{match.group('hm')}"
+        if match.group("sec") is not None:
+            base += f":{match.group('sec')}"
+            frac = match.group("frac")
+            if frac is not None:
+                base += f".{frac.ljust(6, '0')}"
+
+        tz_part = match.group("tz") or ""
+        if tz_part in ("Z", "z"):
+            tz_part = "+00:00"
+
+        dt = datetime.fromisoformat(base + tz_part)
         return _normalize_utc_dt(dt)
     except ValueError as exc:
         raise ValueError(
@@ -155,8 +182,7 @@ def remove_date_range_for_symbol(
     Preserves Spot, USD-M extended klines, and funding rate schemas dynamically and
     leaves old part files untouched on any validation or write failure.
     """
-    if not isinstance(bucket, str) or not bucket.strip():
-        raise ValueError("S3 bucket must not be empty.")
+    _validate_bucket(bucket)
     validate_s3_root(price_root)
     validate_s3_segment(exchange, "exchange")
     validate_s3_segment(symbol, "symbol")
@@ -326,7 +352,7 @@ def remove_date_range_for_symbol(
                     "dry_run": False,
                 }
 
-        # 7. Rewrite remaining rows (if any) and validate before deleting snapshotted old_keys
+        # 7. Stage remaining rows (if any), validate, promote, and delete snapshotted old_keys
         if kept_rows > 0:
             existing_names = {k.rsplit("/", 1)[-1] for k in old_keys}
             ts_ms = int(time.time() * 1000)
@@ -335,10 +361,70 @@ def remove_date_range_for_symbol(
                 ts_ms += 1
                 part_name = f"part.{ts_ms}.parquet"
 
+            staging_filename = f".staging.part.{ts_ms}.parquet"
+            staging_key = f"{prefix}{staging_filename}"
+            staging_path = f"{s3_prefix}/{staging_filename}"
+            new_key = f"{prefix}{part_name}"
             new_path = f"{s3_prefix}/{part_name}"
-            write_parquet_to_s3(kept_df, new_path)
-            post_count = count_rows_s3(active_con, new_path, raise_on_error=True)
+
+            expected_min = _normalize_duckdb_dt(kept_df.index.min().to_pydatetime())
+            expected_max = _normalize_duckdb_dt(kept_df.index.max().to_pydatetime())
+
+            try:
+                write_parquet_to_s3(kept_df, staging_path)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    delete_s3_keys(bucket, [staging_key], expected_prefix=prefix)
+                raise
+
+            try:
+                staging_count, staging_min, staging_max = get_count_and_bounds_s3(active_con, staging_path)
+            except Exception as exc:
+                with contextlib.suppress(Exception):
+                    delete_s3_keys(bucket, [staging_key], expected_prefix=prefix)
+                raise RuntimeError(
+                    f"Date-range removal validation FAILED for {symbol}: "
+                    f"could not read staging object {staging_filename}: {exc}. "
+                    "Old parts have NOT been deleted."
+                ) from exc
+
+            if (
+                staging_count != kept_rows
+                or kept_rows + removed_rows != original_rows
+                or (staging_min, staging_max) != (expected_min, expected_max)
+            ):
+                with contextlib.suppress(Exception):
+                    delete_s3_keys(bucket, [staging_key], expected_prefix=prefix)
+                raise RuntimeError(
+                    f"Date-range removal validation FAILED for {symbol}: "
+                    f"staging_count={staging_count} (expected kept_rows={kept_rows}), "
+                    f"staging_bounds=({staging_min}, {staging_max}) "
+                    f"(expected ({expected_min}, {expected_max})), "
+                    f"original_rows={original_rows}, removed_rows={removed_rows}. "
+                    "Old parts have NOT been deleted."
+                )
+
+            try:
+                copy_s3_object(bucket, staging_key, new_key)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    delete_s3_keys(bucket, [staging_key], expected_prefix=prefix)
+                raise
+
+            try:
+                post_count = count_rows_s3(active_con, new_path, raise_on_error=True)
+            except Exception as exc:
+                with contextlib.suppress(Exception):
+                    delete_s3_keys(bucket, [new_key, staging_key], expected_prefix=prefix)
+                raise RuntimeError(
+                    f"Date-range removal validation FAILED for {symbol}: "
+                    f"could not verify promoted part {part_name}: {exc}. "
+                    "Old parts have NOT been deleted."
+                ) from exc
+
             if post_count != kept_rows or kept_rows + removed_rows != original_rows:
+                with contextlib.suppress(Exception):
+                    delete_s3_keys(bucket, [new_key, staging_key], expected_prefix=prefix)
                 raise RuntimeError(
                     f"Date-range removal validation FAILED for {symbol}: "
                     f"expected kept_rows={kept_rows}, post_count={post_count}, "
@@ -346,14 +432,16 @@ def remove_date_range_for_symbol(
                     "Old parts have NOT been deleted."
                 )
 
-            deleted = delete_s3_keys(bucket, old_keys, expected_prefix=prefix)
-            if deleted != len(old_keys):
+            keys_to_delete = [*old_keys, staging_key]
+            total_deleted = delete_s3_keys(bucket, keys_to_delete, expected_prefix=prefix)
+            if total_deleted != len(keys_to_delete):
                 raise RuntimeError(
                     f"Date-range removal cleanup incomplete for {symbol}: "
-                    f"deleted {deleted}/{len(old_keys)} old part files. "
+                    f"deleted {total_deleted}/{len(keys_to_delete)} objects. "
                     f"New part {part_name} is intact; inspect {s3_prefix}."
                 )
-            print(f"\n✓ Wrote {kept_rows} kept row(s) → {new_path} and deleted {deleted} old part(s)")
+            deleted = len(old_keys)
+            print(f"\n✓ Wrote {kept_rows} kept row(s) → {new_path} and deleted {deleted} old part(s) and staging")
         else:
             # 8. 100% matched: delete ONLY snapshotted old_keys (part.*.parquet), keeping non-part objects intact
             deleted = delete_s3_keys(bucket, old_keys, expected_prefix=prefix)
@@ -404,6 +492,12 @@ def run(argv: Sequence[str] | None = None) -> None:
 
     if not args.bucket:
         print("Error: S3 bucket not specified. Set --bucket or $S3_BUCKET_NAME.")
+        sys.exit(1)
+
+    try:
+        _validate_bucket(args.bucket)
+    except ValueError as e:
+        print(f"Error: {e}")
         sys.exit(1)
 
     if start_dt is not None or end_dt is not None:
@@ -476,12 +570,20 @@ def run(argv: Sequence[str] | None = None) -> None:
     # ── Delete ────────────────────────────────────────────────────────────────
     try:
         deleted = delete_s3_keys(args.bucket, keys, expected_prefix=prefix)
-        print(f"\n✓ Deleted {deleted} object(s) for symbol={args.symbol}")
-        print(f"  `binance-auto-update-s3` will no longer track {args.symbol}.")
     except Exception as e:
         err = readable_error(e, __file__)
         print(f"✗ Deletion failed: {err}")
         sys.exit(1)
+
+    if deleted != len(keys):
+        print(
+            f"✗ Deletion incomplete for symbol={args.symbol}: "
+            f"deleted {deleted}/{len(keys)} object(s); inspect {s3_url}."
+        )
+        sys.exit(1)
+
+    print(f"\n✓ Deleted {deleted} object(s) for symbol={args.symbol}")
+    print(f"  `binance-auto-update-s3` will no longer track {args.symbol}.")
 
 
 if __name__ == "__main__":
