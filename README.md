@@ -11,12 +11,12 @@ Shared datastore utilities for **GroAI.fi** — Binance market data downloading,
 
 ## Features
 
-- **Market Data Downloading** — Incremental Binance OHLCV download with automatic catch-up from where you left off
+- **Market Data Downloading** — Incremental Binance Spot OHLCV, USD-M Futures extended klines, and funding rate history with automatic catch-up from where you left off
 - **Parquet Storage** — Hive-partitioned Parquet files (`exchange=X/symbol=Y/part.N.parquet`) powered by Dask (local) and DuckDB (S3)
 - **File Locking** — Safe concurrent writes via `.write.lock` file with stale-lock detection (Local filesystem only)
 - **Order Execution** — `BinanceOrder`, `BinanceClient` with spot and margin support
 - **Backtesting** — `BacktestOrder`, `BacktestOrderData` for strategy simulation
-- **CLI Suite** — 10 distinct CLI commands enabling both isolated local-filesystem and cloud-native S3 workflows
+- **CLI Suite** — 15 distinct CLI commands enabling both isolated local-filesystem and cloud-native S3 workflows
 
 ---
 
@@ -69,6 +69,10 @@ binance-auto-update --exchange Binance --path /path/to/prices_v3.parquet --tfram
 binance-list-symbols --path /path/to/prices_v3.parquet
 # 5. Clean / remove
 binance-remove-symbol --symbol BTCUSDT --path /path/to/prices_v3.parquet --yes
+# 6. Download USD-M Futures extended klines (Parquet v3, exchange=BinanceUSDM)
+binance-download-usdm --symbol BTCUSDT --tframe 1m --path /path/to/usdm_prices_v3.parquet --start-date 2020/01/01
+# 7. Download USD-M Futures funding rates (Parquet v3, exchange=BinanceUSDM)
+binance-download-funding-rate --symbol BTCUSDT --path /path/to/funding_rates_v3.parquet --start-date 2019/09/01
 ```
 
 ### S3 Storage Commands (Native)
@@ -84,7 +88,18 @@ binance-auto-update-s3 --exchange Binance --bucket my-bucket --tframe 1m
 binance-list-symbols-s3 --bucket my-bucket
 # S3 5. Clean / remove
 binance-remove-symbol-s3 --symbol BTCUSDT --bucket my-bucket --yes
+# S3 6. Download USD-M Futures extended klines
+binance-download-usdm-s3 --symbol BTCUSDT --tframe 1m --bucket my-bucket --price-root usdm_prices_v3.parquet --start-date 2020/01/01 --exchange BinanceUSDM
+# S3 7. Download USD-M Futures funding rates
+binance-download-funding-rate-s3 --symbol BTCUSDT --bucket my-bucket --funding-root funding_rates_v3.parquet --start-date 2019/09/01 --exchange BinanceUSDM
 ```
+
+### USD-M Futures & Funding Rate Defaults
+
+| CLI Command | Default Root / Path | Default `--exchange` | Parquet v3 File Columns (`date` is UTC index) |
+|---|---|---|---|
+| `binance-download-usdm` / `binance-download-usdm-s3` | `usdm_prices_v3.parquet` (S3) | `BinanceUSDM` | `yymm`, `open`, `high`, `low`, `close`, `volume`, `quote_asset_volume`, `number_of_trades`, `taker_buy_base_asset_volume`, `taker_buy_quote_asset_volume` |
+| `binance-download-funding-rate` / `binance-download-funding-rate-s3` | `funding_rates_v3.parquet` (S3) | `BinanceUSDM` | `yymm`, `funding_rate`, `mark_price` |
 
 ---
 

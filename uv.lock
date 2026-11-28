@@ -1166,7 +1166,7 @@ wheels = [
 
 [[package]]
 name = "groai-fi-datastore-shared"
-version = "0.2.5"
+version = "0.2.6"
 source = { editable = "." }
 dependencies = [
     { name = "boto3", version = "1.41.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },

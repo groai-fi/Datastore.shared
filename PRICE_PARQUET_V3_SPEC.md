@@ -1,31 +1,43 @@
 # price\_parquet\_v3 Schema Specification
 
 > **Antigravity rule — enforced by AI assistant.**  
-> Before writing any code that reads from or writes to `s3://<bucket>/prices_v3.parquet/`,
+> Before writing any code that reads from or writes to `prices_v3.parquet/`,
+> `usdm_prices_v3.parquet/`, or `funding_rates_v3.parquet/` (local or S3),
 > check every rule in this document. A violation is a data bug, not a style issue.
 
 ---
 
 ## Purpose
 
-This document is the **authoritative schema contract** for all Parquet files written to the
-`prices_v3.parquet` prefix in any GroAI.fi S3 bucket (current: `stashed-bento-3z1jiwv2yj7`).
+This document is the **authoritative schema contract** for all Parquet v3 datasets written by
+`groai-fi-datastore-shared` (current S3 bucket: `stashed-bento-3z1jiwv2yj7`):
+- `prices_v3.parquet` — Binance Spot OHLCV (`exchange=Binance`)
+- `usdm_prices_v3.parquet` — Binance USD-M Futures extended klines (`exchange=BinanceUSDM`)
+- `funding_rates_v3.parquet` — Binance USD-M Futures funding rates (`exchange=BinanceUSDM`)
 
 Writers **MUST** conform to every rule below. Violations break downstream services:
 ATR estimator, backtester, DuckDB resampling queries, and `read_data`.
 
 ---
 
-## S3 Layout
+## S3 & Local Layout
 
 ```
-s3://<bucket>/prices_v3.parquet/
+s3://<bucket>/prices_v3.parquet/               # Spot OHLCV
   exchange=Binance/
     symbol=BTCUSDT/
-      part.00000.parquet   ← merged canonical file
+      part.00000.parquet      ← merged canonical file
       part.<unix_ts>.parquet  ← incremental append (merged periodically)
-    symbol=ETHUSDT/
-      ...
+
+s3://<bucket>/usdm_prices_v3.parquet/          # USD-M Futures extended klines
+  exchange=BinanceUSDM/
+    symbol=BTCUSDT/
+      part.<unix_ts_ms>.parquet
+
+s3://<bucket>/funding_rates_v3.parquet/        # USD-M Futures funding rates
+  exchange=BinanceUSDM/
+    symbol=BTCUSDT/
+      part.<unix_ts_ms>.parquet
 ```
 
 ---
@@ -46,6 +58,8 @@ schema violation and doubles storage for those columns.
 
 ## File Data Schema
 
+### 1. Spot OHLCV (`prices_v3.parquet`)
+
 | Column   | Parquet Physical Type                       | Logical Type             | Index? |
 |----------|---------------------------------------------|--------------------------|--------|
 | `date`   | `INT64`                                     | `TIMESTAMP(UTC, μs)`     | ✅ YES |
@@ -55,6 +69,31 @@ schema violation and doubles storage for those columns.
 | `low`    | `DOUBLE`                                    | —                        | ❌ No  |
 | `close`  | `DOUBLE`                                    | —                        | ❌ No  |
 | `volume` | `DOUBLE`                                    | —                        | ❌ No  |
+
+### 2. USD-M Futures Extended Klines (`usdm_prices_v3.parquet`)
+
+| Column                         | Parquet Physical Type                       | Logical Type            | Index? |
+|--------------------------------|---------------------------------------------|-------------------------|--------|
+| `date`                         | `INT64`                                     | `TIMESTAMP(UTC, μs)`    | ✅ YES |
+| `yymm`                         | `BYTE_ARRAY` + `RLE_DICTIONARY` encoding    | `STRING` (dict-encoded) | ❌ No  |
+| `open`                         | `DOUBLE`                                    | —                       | ❌ No  |
+| `high`                         | `DOUBLE`                                    | —                       | ❌ No  |
+| `low`                          | `DOUBLE`                                    | —                       | ❌ No  |
+| `close`                        | `DOUBLE`                                    | —                       | ❌ No  |
+| `volume`                       | `DOUBLE`                                    | —                       | ❌ No  |
+| `quote_asset_volume`           | `DOUBLE`                                    | —                       | ❌ No  |
+| `number_of_trades`             | `INT64`                                     | —                       | ❌ No  |
+| `taker_buy_base_asset_volume`  | `DOUBLE`                                    | —                       | ❌ No  |
+| `taker_buy_quote_asset_volume` | `DOUBLE`                                    | —                       | ❌ No  |
+
+### 3. USD-M Futures Funding Rate (`funding_rates_v3.parquet`)
+
+| Column         | Parquet Physical Type                    | Logical Type            | Index? |
+|----------------|------------------------------------------|-------------------------|--------|
+| `date`         | `INT64`                                  | `TIMESTAMP(UTC, μs)`    | ✅ YES |
+| `yymm`         | `BYTE_ARRAY` + `RLE_DICTIONARY` encoding | `STRING` (dict-encoded) | ❌ No  |
+| `funding_rate` | `DOUBLE`                                 | —                       | ❌ No  |
+| `mark_price`   | `DOUBLE` (nullable / `NaN`)              | —                       | ❌ No  |
 
 ---
 
@@ -128,9 +167,27 @@ pq.write_table(table, path, filesystem=fs)  # default is no compression
 
 Each `date` value must be unique within a symbol's dataset across all part files.
 
+### Rule 7 — Dataset & exchange isolation (Spot vs. USD-M vs. Funding Rate)
+
+- USD-M Futures klines **MUST** be written under `usdm_prices_v3.parquet` with `exchange=BinanceUSDM` (never mixed into Spot `prices_v3.parquet/exchange=Binance`).
+- USD-M Futures funding rates **MUST** be written under `funding_rates_v3.parquet` with `exchange=BinanceUSDM`.
+- Local incremental writes **MUST** use millisecond-unique filenames (`part.<unix_ts_ms>.parquet`) under `FileLock(..., safety_buffer=0)` with atomic `os.replace` so rapid consecutive runs never overwrite earlier parts or leave partial files.
+
+### Rule 8 — USD-M extended klines types, pagination & catch-up
+
+- `number_of_trades` **MUST** be `INT64` (`int64`); all price and volume columns (`open`, `high`, `low`, `close`, `volume`, `quote_asset_volume`, `taker_buy_base_asset_volume`, `taker_buy_quote_asset_volume`) **MUST** be `DOUBLE` (`float64`).
+- `/fapi/v1/klines` pagination **MUST** advance with `cursor = last_open_time_ms + 1` and validate `1 <= limit <= 1500` (default `1000`).
+- Incremental catch-up **MUST** resume at `MAX(date) + interval_to_timedelta(tframe)` and exit with `0` rows written when `start_dt >= end_dt`.
+
+### Rule 9 — Funding rate nullable `mark_price` & millisecond-safe catch-up
+
+- `date` **MUST** be populated from `fundingTime` (UTC).
+- Pre-2023 Binance `/fapi/v1/fundingRate` rows return `markPrice: ""` or omit `markPrice`. Writers **MUST** coerce empty/missing `markPrice` to `NaN` (`float64`) and **MUST** fail fast (`ValueError`) on invalid non-empty strings rather than silently swallowing parse errors.
+- `/fapi/v1/fundingRate` pagination **MUST** advance with `cursor = last_funding_time_ms + 1` (validate `1 <= limit <= 1000`), and incremental catch-up **MUST** resume at `MAX(date) + timedelta(milliseconds=1)` — never hardcode `+8h`, because symbols can have 1h/4h/8h schedules and millisecond-jittered `fundingTime` timestamps.
+
 ---
 
-## Canonical Writer
+## Canonical Writers
 
 **All code writing to S3 MUST use:**
 
@@ -138,6 +195,14 @@ Each `date` value must be unique within a symbol's dataset across all part files
 from groai_fi_datastore_shared.Binance.cli.s3_utils import write_parquet_to_s3
 
 write_parquet_to_s3(df, s3_path)  # df must have date as index
+```
+
+**All USD-M / funding rate code writing to local disk MUST use:**
+
+```python
+from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import write_parquet_v3_local
+
+write_parquet_v3_local(df, dest_path)  # atomic write via build_v3_parquet_table
 ```
 
 Direct `DuckDB COPY` is **only** permitted for read/merge operations (SELECT path),
@@ -187,11 +252,16 @@ print("✅ Schema complies with price_parquet_v3 spec")
 
 | Constant / Function | File | Purpose |
 |---|---|---|
-| `schema.price_parquet_file_columns` | `schema.py` | Canonical list of file-level data columns |
+| `schema.price_parquet_file_columns` | `schema.py` | Canonical list of Spot file-level data columns |
 | `schema.price_parquet_hive_columns` | `schema.py` | Partition columns (path only) |
+| `schema.usdm_kline_parquet_file_columns` | `schema.py` | Canonical list of USD-M extended kline file columns |
+| `schema.funding_rate_parquet_file_columns` | `schema.py` | Canonical list of funding rate file columns |
+| `download_usdm_klines`, `download_funding_rate` | `BinanceFuturesDownloader.py` | Pure-API UTC fetchers for `/fapi/v1/klines` & `/fapi/v1/fundingRate` |
 | `write_parquet_to_s3(df, path)` | `cli/s3_utils.py` | Compliant S3 write (enforces all rules) |
-| `_shape_df(df, symbol, exchange)` | `cli/download_price_binance_s3.py` | Shapes raw klines to spec |
+| `build_v3_parquet_table`, `write_parquet_v3_local` | `cli/parquet_v3_utils.py` | Compliant local atomic v3 write & `MAX(date)` lookup |
+| `_shape_df(df, symbol, exchange)` | `cli/download_price_binance_s3.py` | Shapes raw Spot klines to spec |
+| `download_usdm_binance[_s3].py`, `download_funding_rate_binance[_s3].py` | `cli/` | Local & S3 CLIs for USD-M extended klines & funding rates |
 
 ---
 
-*Last updated: 2026-04-14 · Applies to bucket: `stashed-bento-3z1jiwv2yj7`*
+*Last updated: 2026-11-28 · Applies to bucket: `stashed-bento-3z1jiwv2yj7`*
