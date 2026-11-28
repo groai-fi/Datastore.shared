@@ -1,6 +1,7 @@
 """Tests for Binance USD-M Futures klines & funding rate downloaders and CLIs."""
 from __future__ import annotations
 
+import math
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1106,6 +1107,69 @@ class TestRetryAndChunking:
         finally:
             BinanceFuturesDownloader._client = prev_client
 
+    def test_retry_after_handles_nan_and_inf_headers(self):
+        from binance.exceptions import BinanceAPIException
+
+        from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
+            _call_with_retry,
+            _is_retryable_error,
+        )
+
+        def make_429(retry_after_val):
+            return BinanceAPIException(
+                SimpleNamespace(headers={"Retry-After": retry_after_val}, request=None),
+                429,
+                '{"code": -1003, "msg": "Too many requests"}',
+            )
+
+        assert _is_retryable_error(make_429("nan")) == (True, None)
+        assert _is_retryable_error(make_429("NaN")) == (True, None)
+        assert _is_retryable_error(make_429("abc")) == (True, None)
+
+        retryable_inf, ra_inf = _is_retryable_error(make_429("+inf"))
+        assert retryable_inf is True
+        assert ra_inf is not None and math.isinf(ra_inf) and ra_inf > 0
+
+        assert _is_retryable_error(make_429("-inf")) == (True, 0.0)
+        assert _is_retryable_error(make_429("-5")) == (True, 0.0)
+        assert _is_retryable_error(make_429("0")) == (True, 0.0)
+        assert _is_retryable_error(make_429(0)) == (True, 0.0)
+
+        sleeps: list[float] = []
+        fn = MagicMock(side_effect=[make_429("nan"), make_429("NaN"), "ok"])
+        result = _call_with_retry(
+            fn,
+            max_retries=2,
+            retry_backoff=0.5,
+            sleep_fn=sleeps.append,
+        )
+        assert result == "ok"
+        assert sleeps == [0.5, 1.0]
+
+        sleeps.clear()
+        fn_inf = MagicMock(side_effect=make_429("+inf"))
+        with pytest.raises(BinanceAPIException):
+            _call_with_retry(
+                fn_inf,
+                max_retries=3,
+                retry_backoff=0.5,
+                max_retry_after=120.0,
+                sleep_fn=sleeps.append,
+            )
+        assert fn_inf.call_count == 1
+        assert sleeps == []
+
+        sleeps.clear()
+        fn_neg = MagicMock(side_effect=[make_429("-inf"), make_429("-5"), "ok"])
+        result_neg = _call_with_retry(
+            fn_neg,
+            max_retries=2,
+            retry_backoff=0.5,
+            sleep_fn=sleeps.append,
+        )
+        assert result_neg == "ok"
+        assert sleeps == [0.5, 1.0]
+
     def test_local_chunked_writes_preserve_progress_on_later_failure(self, tmp_path):
         from binance.exceptions import BinanceAPIException
 
@@ -1997,6 +2061,125 @@ class TestDownloaderValidationAndAtomicLock:
         fake_client.futures_klines.assert_not_called()
         fake_client.futures_funding_rate.assert_not_called()
 
+    def test_downloader_rejects_non_finite_float_params_before_client_call(self):
+        from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
+            _call_with_retry,
+            _validate_pagination_params,
+            download_funding_rate,
+            download_usdm_klines,
+            get_active_usdm_symbols,
+            iter_funding_rate,
+            iter_usdm_klines,
+        )
+
+        fake_client = MagicMock()
+        fake_fn = MagicMock(return_value="ok")
+        sleeps: list[float] = []
+        start_dt = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        end_dt = datetime(2024, 1, 2, tzinfo=timezone.utc)
+
+        with patch("groai_fi_datastore_shared.Binance.BinanceFuturesDownloader._get_client") as mock_get_client:
+            for bad_val in (float("nan"), float("inf"), float("-inf")):
+                with pytest.raises(ValueError, match="pause"):
+                    download_usdm_klines(
+                        "BTCUSDT", "1m", start_dt, end_dt, client=fake_client, pause=bad_val, sleep_fn=sleeps.append
+                    )
+                with pytest.raises(ValueError, match="pause"):
+                    iter_usdm_klines(
+                        "BTCUSDT", "1m", start_dt, end_dt, client=fake_client, pause=bad_val, sleep_fn=sleeps.append
+                    )
+                with pytest.raises(ValueError, match="pause"):
+                    download_funding_rate(
+                        "BTCUSDT", start_dt, end_dt, client=fake_client, pause=bad_val, sleep_fn=sleeps.append
+                    )
+                with pytest.raises(ValueError, match="pause"):
+                    iter_funding_rate(
+                        "BTCUSDT", start_dt, end_dt, client=fake_client, pause=bad_val, sleep_fn=sleeps.append
+                    )
+                with pytest.raises(ValueError, match="pause"):
+                    _validate_pagination_params(
+                        limit=100,
+                        max_limit=1000,
+                        pause=bad_val,
+                        chunk_rows=None,
+                        require_chunk_rows=False,
+                        max_retries=1,
+                        retry_backoff=1.0,
+                    )
+
+                with pytest.raises(ValueError, match="retry_backoff"):
+                    download_usdm_klines(
+                        "BTCUSDT",
+                        "1m",
+                        start_dt,
+                        end_dt,
+                        client=fake_client,
+                        retry_backoff=bad_val,
+                        sleep_fn=sleeps.append,
+                    )
+                with pytest.raises(ValueError, match="retry_backoff"):
+                    iter_usdm_klines(
+                        "BTCUSDT",
+                        "1m",
+                        start_dt,
+                        end_dt,
+                        client=fake_client,
+                        retry_backoff=bad_val,
+                        sleep_fn=sleeps.append,
+                    )
+                with pytest.raises(ValueError, match="retry_backoff"):
+                    download_funding_rate(
+                        "BTCUSDT",
+                        start_dt,
+                        end_dt,
+                        client=fake_client,
+                        retry_backoff=bad_val,
+                        sleep_fn=sleeps.append,
+                    )
+                with pytest.raises(ValueError, match="retry_backoff"):
+                    iter_funding_rate(
+                        "BTCUSDT",
+                        start_dt,
+                        end_dt,
+                        client=fake_client,
+                        retry_backoff=bad_val,
+                        sleep_fn=sleeps.append,
+                    )
+                with pytest.raises(ValueError, match="retry_backoff"):
+                    get_active_usdm_symbols(
+                        client=fake_client,
+                        retry_backoff=bad_val,
+                        sleep_fn=sleeps.append,
+                    )
+                with pytest.raises(ValueError, match="retry_backoff"):
+                    get_active_usdm_symbols(
+                        retry_backoff=bad_val,
+                        sleep_fn=sleeps.append,
+                    )
+                with pytest.raises(ValueError, match="retry_backoff"):
+                    _call_with_retry(fake_fn, retry_backoff=bad_val, sleep_fn=sleeps.append)
+                with pytest.raises(ValueError, match="retry_backoff"):
+                    _validate_pagination_params(
+                        limit=100,
+                        max_limit=1000,
+                        pause=0.0,
+                        chunk_rows=None,
+                        require_chunk_rows=False,
+                        max_retries=1,
+                        retry_backoff=bad_val,
+                    )
+
+                with pytest.raises(ValueError, match="max_retry_after"):
+                    _call_with_retry(fake_fn, max_retry_after=bad_val, sleep_fn=sleeps.append)
+
+            mock_get_client.assert_not_called()
+
+        fake_client.futures_klines.assert_not_called()
+        fake_client.futures_funding_rate.assert_not_called()
+        fake_client.futures_exchange_info.assert_not_called()
+        fake_fn.assert_not_called()
+        assert sleeps == []
+
     def test_file_lock_refresh_is_atomic_and_cleans_up_on_replace_failure(self, tmp_path):
         import json
         import logging
@@ -2417,9 +2600,9 @@ class TestDelistingProtectionAndAutoUpdateUsdmS3:
             err_503,
             {
                 "symbols": [
-                    {"symbol": "BTCUSDT", "status": "TRADING"},
-                    {"symbol": "LUNA2USDT", "status": "SETTLING"},
-                    {"symbol": "SOLUSDT", "status": "TRADING"},
+                    {"symbol": "BTCUSDT", "status": "TRADING", "contractType": "PERPETUAL"},
+                    {"symbol": "LUNA2USDT", "status": "SETTLING", "contractType": "PERPETUAL"},
+                    {"symbol": "SOLUSDT", "status": "TRADING", "contractType": "PERPETUAL"},
                 ]
             },
         ]
@@ -2435,6 +2618,41 @@ class TestDelistingProtectionAndAutoUpdateUsdmS3:
 
         fake_client.futures_exchange_info.side_effect = None
         fake_client.futures_exchange_info.return_value = {"symbols": [{"symbol": "DEAD", "status": "CLOSE"}]}
+        with pytest.raises(RuntimeError, match="0 TRADING"):
+            get_active_usdm_symbols(client=fake_client)
+
+    def test_get_active_usdm_symbols_filters_contract_type(self):
+        from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
+            get_active_usdm_symbols,
+        )
+
+        fake_client = MagicMock()
+        fake_client.futures_exchange_info.return_value = {
+            "symbols": [
+                {"symbol": "BTCUSDT", "status": "TRADING", "contractType": "PERPETUAL"},
+                {"symbol": "ETHUSDT", "status": "TRADING", "contractType": "PERPETUAL"},
+                {"symbol": "BTCUSDT_260626", "status": "TRADING", "contractType": "CURRENT_QUARTER"},
+                {"symbol": "ETHUSDT_260925", "status": "TRADING", "contractType": "NEXT_QUARTER"},
+                {"symbol": "MISSINGCTUSDT", "status": "TRADING"},
+                {"symbol": "LUNA2USDT", "status": "SETTLING", "contractType": "PERPETUAL"},
+            ]
+        }
+
+        assert get_active_usdm_symbols(client=fake_client) == {"BTCUSDT", "ETHUSDT"}
+        assert get_active_usdm_symbols(client=fake_client, contract_type=None) == {
+            "BTCUSDT",
+            "ETHUSDT",
+            "BTCUSDT_260626",
+            "ETHUSDT_260925",
+            "MISSINGCTUSDT",
+        }
+
+        fake_client.futures_exchange_info.return_value = {
+            "symbols": [
+                {"symbol": "BTCUSDT_260626", "status": "TRADING", "contractType": "CURRENT_QUARTER"},
+                {"symbol": "ETHUSDT_260925", "status": "TRADING", "contractType": "NEXT_QUARTER"},
+            ]
+        }
         with pytest.raises(RuntimeError, match="0 TRADING"):
             get_active_usdm_symbols(client=fake_client)
 

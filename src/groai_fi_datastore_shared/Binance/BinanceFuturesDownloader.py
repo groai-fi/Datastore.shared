@@ -1,6 +1,7 @@
 """Pure-API downloaders for Binance USD-M Futures klines and funding rates."""
 from __future__ import annotations
 
+import math
 import os
 import time
 from collections.abc import Callable, Iterator
@@ -70,15 +71,28 @@ def _get_client() -> BinanceAPI:
     return _client
 
 
+def _validate_non_negative_finite(name: str, value: float) -> None:
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a finite number >= 0, got {value}")
+
+
 def get_active_usdm_symbols(
     *,
     client: Any = None,
+    contract_type: str | None = "PERPETUAL",
     max_retries: int = 5,
     retry_backoff: float = 1.0,
     sleep_fn: Callable[[float], None] = time.sleep,
     logger: Any = None,
 ) -> set[str]:
-    """Return the set of USD-M Futures symbols currently in TRADING status."""
+    """Return the set of USD-M Futures symbols currently in TRADING status.
+
+    By default filters to ``contract_type="PERPETUAL"`` to exclude quarterly
+    delivery contracts; pass ``contract_type=None`` to include all contract types.
+    """
+    if max_retries < 0:
+        raise ValueError(f"max_retries must be >= 0, got {max_retries}")
+    _validate_non_negative_finite("retry_backoff", retry_backoff)
     api = client if client is not None else _get_client()
     info = _call_with_retry(
         api.futures_exchange_info,
@@ -93,10 +107,16 @@ def get_active_usdm_symbols(
     active = {
         row["symbol"]
         for row in info["symbols"]
-        if isinstance(row, dict) and row.get("status") == "TRADING" and row.get("symbol")
+        if isinstance(row, dict)
+        and row.get("status") == "TRADING"
+        and (contract_type is None or row.get("contractType") == contract_type)
+        and row.get("symbol")
     }
     if not active:
-        raise RuntimeError("Binance futures_exchange_info returned 0 TRADING symbols")
+        detail = f" matching contractType={contract_type!r}" if contract_type is not None else ""
+        raise RuntimeError(
+            f"Binance futures_exchange_info returned 0 TRADING symbols{detail}"
+        )
     return active
 
 
@@ -114,12 +134,21 @@ def _is_retryable_error(exc: Exception) -> tuple[bool, float | None]:
             resp = getattr(exc, "response", None)
             headers = getattr(resp, "headers", None)
             if headers is not None:
-                raw_ra = headers.get("Retry-After") or headers.get("retry-after")
+                raw_ra = headers.get("Retry-After")
+                if raw_ra is None:
+                    raw_ra = headers.get("retry-after")
                 if raw_ra is not None:
                     try:
-                        retry_after = max(0.0, float(raw_ra))
+                        parsed = float(raw_ra)
                     except (TypeError, ValueError):
                         retry_after = None
+                    else:
+                        if math.isnan(parsed):
+                            retry_after = None
+                        elif math.isinf(parsed):
+                            retry_after = float("inf") if parsed > 0 else 0.0
+                        else:
+                            retry_after = max(0.0, parsed)
             return True, retry_after
         return False, None
 
@@ -141,8 +170,7 @@ def _validate_pagination_params(
 ) -> None:
     if not (1 <= limit <= max_limit):
         raise ValueError(f"limit must be between 1 and {max_limit}, got {limit}")
-    if pause < 0:
-        raise ValueError(f"pause must be >= 0, got {pause}")
+    _validate_non_negative_finite("pause", pause)
     if require_chunk_rows:
         if chunk_rows is None or chunk_rows <= 0:
             raise ValueError(f"chunk_rows must be > 0, got {chunk_rows}")
@@ -150,8 +178,7 @@ def _validate_pagination_params(
         raise ValueError(f"chunk_rows must be > 0, got {chunk_rows}")
     if max_retries < 0:
         raise ValueError(f"max_retries must be >= 0, got {max_retries}")
-    if retry_backoff < 0:
-        raise ValueError(f"retry_backoff must be >= 0, got {retry_backoff}")
+    _validate_non_negative_finite("retry_backoff", retry_backoff)
 
 
 def _call_with_retry(
@@ -167,10 +194,8 @@ def _call_with_retry(
     """Execute a Binance API call with exponential backoff on rate limits and 5xx/network errors."""
     if max_retries < 0:
         raise ValueError(f"max_retries must be >= 0, got {max_retries}")
-    if retry_backoff < 0:
-        raise ValueError(f"retry_backoff must be >= 0, got {retry_backoff}")
-    if max_retry_after < 0:
-        raise ValueError(f"max_retry_after must be >= 0, got {max_retry_after}")
+    _validate_non_negative_finite("retry_backoff", retry_backoff)
+    _validate_non_negative_finite("max_retry_after", max_retry_after)
 
     for attempt in range(max_retries + 1):
         try:
