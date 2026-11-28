@@ -73,3 +73,42 @@ last_tick_columns_type = {
     'ask_price': 'float64',
     'bid_price': 'float64'
 }
+
+# USD-M Futures extended klines schema (PRICE_PARQUET_V3_SPEC.md compliant)
+usdm_kline_parquet = {
+    'date': 'datetime64[ns, UTC]',
+    'yymm': 'string[pyarrow]',
+    'open': 'float64',
+    'high': 'float64',
+    'low': 'float64',
+    'close': 'float64',
+    'volume': 'float64',
+    'quote_asset_volume': 'float64',
+    'number_of_trades': 'int64',
+    'taker_buy_base_asset_volume': 'float64',
+    'taker_buy_quote_asset_volume': 'float64',
+}
+usdm_kline_parquet_file_columns = [
+    'yymm',
+    'open',
+    'high',
+    'low',
+    'close',
+    'volume',
+    'quote_asset_volume',
+    'number_of_trades',
+    'taker_buy_base_asset_volume',
+    'taker_buy_quote_asset_volume',
+]
+usdm_kline_parquet_hive_columns = ['exchange', 'symbol']
+
+# USD-M Futures funding rate schema (PRICE_PARQUET_V3_SPEC.md compliant)
+funding_rate_parquet = {
+    'date': 'datetime64[ns, UTC]',
+    'yymm': 'string[pyarrow]',
+    'funding_rate': 'float64',
+    'mark_price': 'float64',
+}
+funding_rate_parquet_file_columns = ['yymm', 'funding_rate', 'mark_price']
+funding_rate_parquet_hive_columns = ['exchange', 'symbol']
+

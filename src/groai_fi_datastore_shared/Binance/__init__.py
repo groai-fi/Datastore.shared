@@ -23,6 +23,7 @@ from .utils import (
 from .email_utils import EmailSender, send_mail
 
 # Import main modules
+from . import BinanceFuturesDownloader
 from . import BinanceMarketDataDownloader
 from .helper import save_price_parquet, FileLock
 
@@ -77,6 +78,7 @@ __all__ = [
     "send_mail",
     
     # Market Data
+    "BinanceFuturesDownloader",
     "BinanceMarketDataDownloader",
     "save_price_parquet",
     "FileLock",

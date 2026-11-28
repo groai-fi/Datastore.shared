@@ -1,6 +1,6 @@
 [project]
 name = "groai-fi-datastore-shared"
-version = "0.2.4"
+version = "0.2.5"
 description = "Shared datastore utilities for GroAI.fi — Binance market data downloading, parquet storage, and trading infrastructure"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -53,8 +53,12 @@ binance-download-price-s3 = "groai_fi_datastore_shared.Binance.cli.download_pric
 binance-merge-parquet-s3  = "groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3:run"
 binance-auto-update-s3    = "groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3:main"
 binance-list-symbols-s3   = "groai_fi_datastore_shared.Binance.cli.list_symbols_s3:run"
-binance-remove-symbol-s3  = "groai_fi_datastore_shared.Binance.cli.remove_symbol_s3:run"
-binance-backfill-fix-s3   = "groai_fi_datastore_shared.Binance.cli.backfill_fix_s3:run"
+binance-remove-symbol-s3        = "groai_fi_datastore_shared.Binance.cli.remove_symbol_s3:run"
+binance-backfill-fix-s3         = "groai_fi_datastore_shared.Binance.cli.backfill_fix_s3:run"
+binance-download-usdm           = "groai_fi_datastore_shared.Binance.cli.download_usdm_binance:run"
+binance-download-usdm-s3        = "groai_fi_datastore_shared.Binance.cli.download_usdm_binance_s3:run"
+binance-download-funding-rate   = "groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance:run"
+binance-download-funding-rate-s3 = "groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance_s3:run"
 
 [project.urls]
 Homepage   = "https://github.com/groai-fi/datastore.shared"
