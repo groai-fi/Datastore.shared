@@ -11,3 +11,9 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` + `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+## Repo contracts & downstream consumers
+
+- **Parquet v3 contract**: Read `PRICE_PARQUET_V3_SPEC.md` before changing any dataset schema, S3 path, DuckDB query, or Parquet reader/writer.
+- **Repo rules**: `.agents/rules/unit-test-discipline-and-failure-sop.md` (testing, `ruff`, `*_test.parquet` isolation) and `.agents/rules/data-pipeline-and-s3-guardrails.md` (target isolation, S3 staging/deletion safety, fail-fast catch-up, public-repo hygiene).
+- **Downstream consumers**: `groai-fi/price-oracle-lf` (Railway `0 */8 * * *` cron importing `groai-fi-datastore-shared` via GHCR image; check `../price-oracle-lf/service/sync.py` before altering S3 helper signatures) and `aiartinc/kf3d-ou-stat-arb-cpp` (consumes `binance-resample-usdm` `15m`/`1h`/`4h`/`1d` outputs).
