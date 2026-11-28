@@ -7,21 +7,27 @@ Usage (installed CLI):
 Usage (direct):
     python -m groai_fi_datastore_shared.Binance.cli.auto_update_prices --exchange Binance --path /data/...
 """
-import sys
 import argparse
-import os
-import pandas as pd
 import datetime as dt
-from pathlib import Path
+import os
+import sys
 from datetime import datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
 
 # Import from installed package
 from groai_fi_datastore_shared.Binance import BinanceMarketDataDownloader, helper
+from groai_fi_datastore_shared.Binance.cli.shared import (
+    copy_dir,
+    get_active_spot_symbols,
+    parse_skip_symbols,
+    validate_spot_only_target,
+)
 from groai_fi_datastore_shared.Binance.utils import readable_error
-from groai_fi_datastore_shared.Binance.cli.shared import copy_dir
 
 
-def parse_arguments():
+def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(
         description='Auto update Binance price data for all discovered symbols'
     )
@@ -37,7 +43,15 @@ def parse_arguments():
         '--tframe', type=str, default='1m',
         help='Kline timeframe (default: 1m)'
     )
-    return parser.parse_args()
+    parser.add_argument(
+        '--skip-symbols', type=str, default='',
+        help='Comma-separated symbols to skip (e.g. LUNAUSDT,FTTUSDT)'
+    )
+    parser.add_argument(
+        '--include-inactive', action='store_true',
+        help='Bypass Binance exchangeInfo TRADING check and attempt all symbols'
+    )
+    return parser.parse_args(argv)
 
 
 def get_last_date(symbol_path):
@@ -186,12 +200,17 @@ def get_earliest_date(symbol, tframe):
         return datetime(2013, 1, 1)
 
 
-def main():
+def main(argv=None):
     """Main entry point (registered as `binance-auto-update` CLI)"""
-    args = parse_arguments()
+    args = parse_arguments(argv)
     exchange = args.exchange
     price_root = args.path
     tframe = args.tframe
+    try:
+        validate_spot_only_target(exchange, price_root, "binance-auto-update")
+    except ValueError as e:
+        print(f"Error: {e}")
+        sys.exit(1)
     exchange_dir = Path(price_root) / f"exchange={exchange}"
 
     if not exchange_dir.exists():
@@ -213,14 +232,36 @@ def main():
     if len(discovered_symbols) > 10:
         print(f"  ... and {len(discovered_symbols) - 10} more")
 
+    skip_symbols = parse_skip_symbols(args.skip_symbols)
+    active_symbols = None
+    if not args.include_inactive:
+        try:
+            active_symbols = get_active_spot_symbols()
+            print(f"Loaded {len(active_symbols)} active TRADING Spot symbol(s) from Binance.")
+        except Exception as e:
+            err = readable_error(e, __file__)
+            print(f"Error: Failed to fetch active Spot symbols from Binance exchangeInfo: {err}")
+            sys.exit(1)
+
     # 2. Process each symbol
     success_count = 0
+    skipped_count = 0
     fail_count = 0
 
     for symbol in discovered_symbols:
         print(f"\n{'='*60}")
         print(f"Processing {symbol}")
         print(f"{'='*60}")
+
+        if symbol in skip_symbols:
+            print(f"  Skipping {symbol} (--skip-symbols)")
+            skipped_count += 1
+            continue
+
+        if active_symbols is not None and symbol not in active_symbols:
+            print(f"  Skipping {symbol} (delisted/inactive on Binance; historical data preserved)")
+            skipped_count += 1
+            continue
 
         symbol_path = exchange_dir / f"symbol={symbol}"
 
@@ -257,11 +298,14 @@ def main():
         success_count += 1
 
     print(f"\n{'='*60}")
-    print(f"Auto update completed!")
+    print("Auto update completed!")
     print(f"  Success: {success_count}")
+    print(f"  Skipped: {skipped_count}")
     print(f"  Failed:  {fail_count}")
     print(f"  Total:   {len(discovered_symbols)}")
     print(f"{'='*60}")
+
+    sys.exit(1 if fail_count > 0 else 0)
 
 
 if __name__ == "__main__":

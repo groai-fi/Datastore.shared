@@ -1,8 +1,8 @@
 """
-Download Binance USD-M Futures extended klines directly to S3 via DuckDB + PyArrow.
+Download Binance USD-M Perpetual extended 1m klines directly to S3 via DuckDB + PyArrow.
 
 Usage (installed CLI):
-    binance-download-usdm-s3 --symbol BTCUSDT --start-date 2020/01/01
+    binance-download-usdm-perp-1m-s3 --symbol BTCUSDT --start-date 2020/01/01
 
 Usage (direct):
     python -m groai_fi_datastore_shared.Binance.cli.download_usdm_binance_s3 --symbol BTCUSDT
@@ -42,7 +42,12 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         description="Download Binance USD-M Futures extended klines and upload to S3."
     )
     parser.add_argument("--symbol", type=str, required=True, help="Futures symbol (e.g. BTCUSDT)")
-    parser.add_argument("--tframe", type=str, default="1m", help="Kline timeframe (default: 1m)")
+    parser.add_argument(
+        "--tframe",
+        type=str,
+        default="1m",
+        help="Kline timeframe (default: 1m; CLI enforces 1m-only — resample downstream)",
+    )
     parser.add_argument(
         "--bucket",
         type=str,
@@ -52,8 +57,8 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--price-root",
         type=str,
-        default="usdm_prices_v3.parquet",
-        help="Root prefix inside the bucket (default: usdm_prices_v3.parquet)",
+        default="usdm_perp_1m_v3.parquet",
+        help="Root prefix inside the bucket (default: usdm_perp_1m_v3.parquet)",
     )
     parser.add_argument(
         "--start-date",
@@ -111,6 +116,11 @@ def run_for_symbol(
         raise ValueError(f"chunk_rows must be > 0, got {chunk_rows}")
     if pause < 0:
         raise ValueError(f"pause must be >= 0, got {pause}")
+    if "_1m_" in price_root and tframe != "1m":
+        raise ValueError(
+            f"Root '{price_root}' is 1m-only (got tframe='{tframe}'). "
+            "Store 1m klines and resample downstream for higher timeframes."
+        )
     interval_to_timedelta(tframe)
     s3_prefix = get_s3_prefix(bucket, price_root, exchange, symbol)
     s3_glob = get_s3_glob(bucket, price_root, exchange, symbol)
@@ -173,8 +183,15 @@ def run_for_symbol(
 
 
 def run(argv: Sequence[str] | None = None) -> None:
-    """Main entry point (registered as `binance-download-usdm-s3` CLI)."""
+    """Main entry point (registered as `binance-download-usdm-perp-1m-s3` CLI)."""
     args = parse_arguments(argv)
+
+    if args.tframe != "1m":
+        print(
+            f"Error: binance-download-usdm-perp-1m-s3 enforces 1m-only storage (got --tframe '{args.tframe}'). "
+            "Download 1m data and resample downstream for 15m/1h/4h/1d."
+        )
+        sys.exit(1)
 
     if args.chunk_rows <= 0:
         print(f"Error: --chunk-rows must be > 0, got {args.chunk_rows}.")
@@ -199,6 +216,12 @@ def run(argv: Sequence[str] | None = None) -> None:
             end_date_dt = datetime.strptime(args.end_date, "%Y/%m/%d").replace(tzinfo=timezone.utc)
         except ValueError:
             print(f"Error: Invalid --end-date format '{args.end_date}'. Use YYYY/MM/DD.")
+            sys.exit(1)
+        if ensure_utc(start_date_fallback) >= end_date_dt:
+            print(
+                f"Error: --start-date ({args.start_date}) must be earlier than "
+                f"--end-date ({args.end_date})."
+            )
             sys.exit(1)
 
     try:

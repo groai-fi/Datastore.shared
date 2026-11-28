@@ -657,10 +657,11 @@ class TestLocalUsdmAndFundingStorage:
 
         fake_client = MagicMock()
         fake_client.futures_klines.return_value = [feb_kline]
+        monthly_root = str(tmp_path / "monthly_1M")
         run_for_symbol(
             symbol="BTCUSDT",
             tframe="1M",
-            root_path=str(tmp_path),
+            root_path=monthly_root,
             start_date_fallback=datetime(2025, 2, 1, tzinfo=timezone.utc),
             exchange="BinanceUSDM",
             client=fake_client,
@@ -672,7 +673,7 @@ class TestLocalUsdmAndFundingStorage:
         rows = run_for_symbol(
             symbol="BTCUSDT",
             tframe="1M",
-            root_path=str(tmp_path),
+            root_path=monthly_root,
             start_date_fallback=datetime(2025, 2, 1, tzinfo=timezone.utc),
             exchange="BinanceUSDM",
             client=fake_client,
@@ -724,7 +725,7 @@ class TestS3UsdmAndFundingStorage:
                 symbol="BTCUSDT",
                 tframe="1m",
                 bucket="test-bucket",
-                price_root="usdm_prices_v3.parquet",
+                price_root="usdm_perp_1m_v3.parquet",
                 start_date_fallback=datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc),
                 exchange="BinanceUSDM",
                 client=fake_client,
@@ -734,7 +735,7 @@ class TestS3UsdmAndFundingStorage:
         assert rows1 == 2
         assert len(written) == 1
         assert written[0][0].startswith(
-            "test-bucket/usdm_prices_v3.parquet/exchange=BinanceUSDM/symbol=BTCUSDT/part."
+            "test-bucket/usdm_perp_1m_v3.parquet/exchange=BinanceUSDM/symbol=BTCUSDT/part."
         )
         _assert_v3_parquet_file(
             written[0][1],
@@ -767,7 +768,7 @@ class TestS3UsdmAndFundingStorage:
                 symbol="BTCUSDT",
                 tframe="1m",
                 bucket="test-bucket",
-                price_root="usdm_prices_v3.parquet",
+                price_root="usdm_perp_1m_v3.parquet",
                 start_date_fallback=datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc),
                 exchange="BinanceUSDM",
                 client=fake_client,
@@ -787,7 +788,7 @@ class TestS3UsdmAndFundingStorage:
                 symbol="BTCUSDT",
                 tframe="1m",
                 bucket="test-bucket",
-                price_root="usdm_prices_v3.parquet",
+                price_root="usdm_perp_1m_v3.parquet",
                 start_date_fallback=datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc),
                 exchange="BinanceUSDM",
                 client=fake_client,
@@ -825,7 +826,7 @@ class TestS3UsdmAndFundingStorage:
             rows1 = run_for_symbol(
                 symbol="BTCUSDT",
                 bucket="test-bucket",
-                funding_root="funding_rates_v3.parquet",
+                funding_root="usdm_perp_funding_v3.parquet",
                 start_date_fallback=datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc),
                 exchange="BinanceUSDM",
                 client=fake_client,
@@ -835,7 +836,7 @@ class TestS3UsdmAndFundingStorage:
         assert rows1 == 2
         assert len(written) == 1
         assert written[0][0].startswith(
-            "test-bucket/funding_rates_v3.parquet/exchange=BinanceUSDM/symbol=BTCUSDT/part."
+            "test-bucket/usdm_perp_funding_v3.parquet/exchange=BinanceUSDM/symbol=BTCUSDT/part."
         )
         _assert_v3_parquet_file(written[0][1], ["yymm", "funding_rate", "mark_price"])
 
@@ -855,7 +856,7 @@ class TestS3UsdmAndFundingStorage:
             rows2 = run_for_symbol(
                 symbol="BTCUSDT",
                 bucket="test-bucket",
-                funding_root="funding_rates_v3.parquet",
+                funding_root="usdm_perp_funding_v3.parquet",
                 start_date_fallback=datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc),
                 exchange="BinanceUSDM",
                 client=fake_client,
@@ -874,7 +875,7 @@ class TestS3UsdmAndFundingStorage:
             rows3 = run_for_symbol(
                 symbol="BTCUSDT",
                 bucket="test-bucket",
-                funding_root="funding_rates_v3.parquet",
+                funding_root="usdm_perp_funding_v3.parquet",
                 start_date_fallback=datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc),
                 exchange="BinanceUSDM",
                 client=fake_client,
@@ -901,7 +902,7 @@ class TestS3UsdmAndFundingStorage:
             pytest.raises(RuntimeError, match="S3 503"),
         ):
             run_usdm_s3(
-                "BTCUSDT", "1m", "bkt", "usdm_prices_v3.parquet",
+                "BTCUSDT", "1m", "bkt", "usdm_perp_1m_v3.parquet",
                 datetime(2024, 1, 1, tzinfo=timezone.utc), client=fake_client,
             )
 
@@ -913,7 +914,7 @@ class TestS3UsdmAndFundingStorage:
             pytest.raises(RuntimeError, match="S3 503"),
         ):
             run_funding_s3(
-                "BTCUSDT", "bkt", "funding_rates_v3.parquet",
+                "BTCUSDT", "bkt", "usdm_perp_funding_v3.parquet",
                 datetime(2024, 1, 1, tzinfo=timezone.utc), client=fake_client,
             )
 
@@ -926,7 +927,7 @@ class TestS3UsdmAndFundingStorage:
         ):
             with pytest.raises(RuntimeError, match="HTTP 503"):
                 run_usdm_s3(
-                    "BTCUSDT", "1m", "bkt", "usdm_prices_v3.parquet",
+                    "BTCUSDT", "1m", "bkt", "usdm_perp_1m_v3.parquet",
                     datetime(2024, 1, 1, tzinfo=timezone.utc), client=fake_client,
                 )
             bad_con.close.assert_called_once()
@@ -939,7 +940,7 @@ class TestS3UsdmAndFundingStorage:
             pytest.raises(RuntimeError, match="refusing cold-start fallback"),
         ):
             run_funding_s3(
-                "BTCUSDT", "bkt", "funding_rates_v3.parquet",
+                "BTCUSDT", "bkt", "usdm_perp_funding_v3.parquet",
                 datetime(2024, 1, 1, tzinfo=timezone.utc), client=fake_client,
             )
 
@@ -1181,7 +1182,7 @@ class TestRetryAndChunking:
             total = run_for_symbol(
                 symbol="BTCUSDT",
                 bucket="bkt",
-                funding_root="funding_rates_v3.parquet",
+                funding_root="usdm_perp_funding_v3.parquet",
                 start_date_fallback=datetime(2024, 1, 1, tzinfo=timezone.utc),
                 client=fake_client,
                 now=datetime(2024, 1, 1, 5, 0, tzinfo=timezone.utc),
@@ -1219,6 +1220,7 @@ class TestMergeParquetS3SchemaPreservation:
             return len(keys)
 
         with patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con), \
+             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", side_effect=lambda b, pr, ex, sym: len(list(symbol_dir.glob("part.*.parquet")))), \
              patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_prefix", return_value=str(symbol_dir)), \
              patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(symbol_dir / "part.*.parquet")), \
              patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys", side_effect=fake_list_part_keys), \
@@ -1336,7 +1338,29 @@ class TestMergeParquetS3SchemaPreservation:
         assert self._run_local_merge(tmp_path, "BTCUSDT", "BinanceUSDM") is True
         parts = list(tmp_path.glob("part.*.parquet"))
         assert [p.name for p in parts] == ["part.00000.parquet"]
-        assert pq.read_table(parts[0]).num_rows == 3
+        merged = pq.read_table(parts[0]).to_pandas()
+        assert len(merged) == 3
+        assert list(merged["close"]) == [100.0, 101.5, 102.0]
+
+    def test_merge_deduplication_prefers_numeric_part_id_over_lexicographic(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
+            _shape_usdm_klines_df,
+        )
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            write_parquet_v3_local,
+        )
+
+        t0 = 1704067200000
+        write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0, "100.0")]), tmp_path / "part.00000.parquet")
+        write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0, "101.0")]), tmp_path / "part.2.parquet")
+        write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0, "102.0")]), tmp_path / "part.10.parquet")
+
+        assert self._run_local_merge(tmp_path, "BTCUSDT", "BinanceUSDM") is True
+        parts = list(tmp_path.glob("part.*.parquet"))
+        assert [p.name for p in parts] == ["part.00000.parquet"]
+        merged = pq.read_table(parts[0]).to_pandas()
+        assert len(merged) == 1
+        assert list(merged["close"]) == [102.0]
 
     def test_merge_mixed_legacy_and_v3_parts_with_overlap(self, tmp_path):
         from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
@@ -1379,8 +1403,6 @@ class TestMergeParquetS3SchemaPreservation:
         assert pq.read_table(parts[0]).num_rows == 3
 
     def test_merge_aborts_before_write_on_pre_write_count_mismatch(self, tmp_path):
-        import duckdb
-
         from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
             _shape_usdm_klines_df,
         )
@@ -1398,7 +1420,8 @@ class TestMergeParquetS3SchemaPreservation:
 
         mock_write = MagicMock()
         with (
-            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: duckdb.connect()),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=2),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_prefix", return_value=str(tmp_path)),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(tmp_path / "part.*.parquet")),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys", return_value=[str(tmp_path / "part.1.parquet")]),
@@ -1411,6 +1434,247 @@ class TestMergeParquetS3SchemaPreservation:
         mock_write.assert_not_called()
         assert (tmp_path / "part.00000.parquet").read_bytes() == orig_bytes
         assert (tmp_path / "part.1.parquet").exists()
+
+    def test_count_rows_s3_raise_on_error_behavior(self):
+        import duckdb
+
+        from groai_fi_datastore_shared.Binance.cli.s3_utils import count_rows_s3
+
+        con = duckdb.connect()
+        try:
+            assert count_rows_s3(con, "/nonexistent/path/*.parquet") == 0
+            with pytest.raises(duckdb.Error):
+                count_rows_s3(con, "/nonexistent/path/*.parquet", raise_on_error=True)
+        finally:
+            con.close()
+
+    def test_merge_returns_false_when_no_parts_and_raises_on_read_error(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import (
+            run_for_symbol,
+        )
+
+        # Genuine empty prefix -> returns False without querying DuckDB
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=0),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_rows_s3") as mock_count_rows,
+        ):
+            assert run_for_symbol("BTCUSDT", "local-mock", "ignored", "BinanceUSDM") is False
+            mock_count_rows.assert_not_called()
+
+        # Parts exist, but S3/Parquet read fails -> must raise instead of returning False
+        (tmp_path / "part.1.parquet").write_bytes(b"corrupt-not-parquet")
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=1),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_prefix", return_value=str(tmp_path)),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(tmp_path / "part.*.parquet")),
+            pytest.raises(Exception),
+        ):
+            run_for_symbol("BTCUSDT", "local-mock", "ignored", "BinanceUSDM")
+
+        # Simulated transient S3 error (e.g. 503) in count_rows_s3 -> must propagate
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=1),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_rows_s3", side_effect=OSError("S3 503 SlowDown")),
+            pytest.raises(OSError, match="S3 503"),
+        ):
+            run_for_symbol("BTCUSDT", "local-mock", "ignored", "BinanceUSDM")
+
+    def test_merge_post_write_count_mismatch_raises_and_keeps_old_parts(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
+            _shape_usdm_klines_df,
+        )
+        from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import (
+            run_for_symbol,
+        )
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            write_parquet_v3_local,
+        )
+
+        t0 = 1704067200000
+        part1 = tmp_path / "part.1.parquet"
+        part2 = tmp_path / "part.2.parquet"
+        write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0, "100.0")]), part1)
+        write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0 + 60_000, "101.0")]), part2)
+
+        mock_delete = MagicMock()
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=2),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_prefix", return_value=str(tmp_path)),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(tmp_path / "part.*.parquet")),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys", return_value=[str(part1), str(part2)]),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.write_parquet_to_s3", side_effect=lambda df, p: write_parquet_v3_local(df, Path(p))),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_rows_s3", side_effect=[2, 1]),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.delete_s3_keys", mock_delete),
+            pytest.raises(RuntimeError, match="validation FAILED"),
+        ):
+            run_for_symbol("BTCUSDT", "local-mock", "ignored", "BinanceUSDM")
+
+        mock_delete.assert_not_called()
+        assert part1.exists()
+        assert part2.exists()
+
+    def test_merge_no_delete_parts_writes_merged_and_skips_deletion(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
+            _shape_usdm_klines_df,
+        )
+        from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import (
+            run_for_symbol,
+        )
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            write_parquet_v3_local,
+        )
+
+        t0 = 1704067200000
+        part1 = tmp_path / "part.1.parquet"
+        part2 = tmp_path / "part.2.parquet"
+        write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0, "100.0")]), part1)
+        write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0 + 60_000, "101.0")]), part2)
+
+        mock_delete = MagicMock()
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=2),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_prefix", return_value=str(tmp_path)),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(tmp_path / "part.*.parquet")),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys", return_value=[str(part1), str(part2)]),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.write_parquet_to_s3", side_effect=lambda df, p: write_parquet_v3_local(df, Path(p))),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.delete_s3_keys", mock_delete),
+        ):
+            ok = run_for_symbol(
+                "BTCUSDT", "local-mock", "ignored", "BinanceUSDM", no_delete_parts=True
+            )
+
+        assert ok is True
+        merged_file = tmp_path / "part.00000.parquet"
+        assert merged_file.exists()
+        assert pq.read_table(merged_file).num_rows == 2
+        mock_delete.assert_not_called()
+        assert part1.exists()
+        assert part2.exists()
+
+    def test_merge_empty_part_returns_false_and_missing_date_col_raises(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
+            _shape_usdm_klines_df,
+        )
+        from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import (
+            run_for_symbol,
+        )
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            write_parquet_v3_local,
+        )
+
+        # Subcase A: part exists but contains 0 rows -> returns False without writing
+        empty_dir = tmp_path / "empty_part"
+        empty_dir.mkdir()
+        write_parquet_v3_local(_shape_usdm_klines_df([]), empty_dir / "part.1.parquet")
+        mock_write = MagicMock()
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=1),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_prefix", return_value=str(empty_dir)),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(empty_dir / "part.*.parquet")),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.write_parquet_to_s3", mock_write),
+        ):
+            assert run_for_symbol("BTCUSDT", "local-mock", "ignored", "BinanceUSDM") is False
+        mock_write.assert_not_called()
+
+        # Subcase B: parquet file missing required 'date' column -> raises RuntimeError
+        no_date_dir = tmp_path / "missing_date"
+        no_date_dir.mkdir()
+        pq.write_table(pa.table({"open": [100.0]}), no_date_dir / "part.1.parquet")
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=1),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_rows_s3", return_value=1),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_prefix", return_value=str(no_date_dir)),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(no_date_dir / "part.*.parquet")),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys", return_value=[]),
+            pytest.raises(RuntimeError, match="missing"),
+        ):
+            run_for_symbol("BTCUSDT", "local-mock", "ignored", "BinanceUSDM")
+
+    def test_merge_s3_cli_run_exit_codes(self, capsys):
+        from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import run
+
+        env_no_bucket = {k: v for k, v in os.environ.items() if k != "S3_BUCKET_NAME"}
+        with (
+            patch.dict(os.environ, env_no_bucket, clear=True),
+            patch("sys.argv", ["binance-merge-parquet-s3", "--symbol", "BTCUSDT"]),
+            pytest.raises(SystemExit) as exc,
+        ):
+            run()
+        assert exc.value.code == 1
+
+        with (
+            patch("sys.argv", ["binance-merge-parquet-s3", "--symbol", "BTCUSDT", "--bucket", "bkt"]),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.run_for_symbol", return_value=True),
+            pytest.raises(SystemExit) as exc,
+        ):
+            run()
+        assert exc.value.code == 0
+        assert "merged to part.00000.parquet" in capsys.readouterr().out
+
+        with (
+            patch("sys.argv", ["binance-merge-parquet-s3", "--symbol", "BTCUSDT", "--bucket", "bkt"]),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.run_for_symbol", return_value=False),
+            pytest.raises(SystemExit) as exc,
+        ):
+            run()
+        assert exc.value.code == 0
+        assert "nothing to merge" in capsys.readouterr().out
+
+        with (
+            patch("sys.argv", ["binance-merge-parquet-s3", "--symbol", "BTCUSDT", "--bucket", "bkt"]),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.run_for_symbol", side_effect=RuntimeError("validation FAILED")),
+            pytest.raises(SystemExit) as exc,
+        ):
+            run()
+        assert exc.value.code == 1
+
+        with (
+            patch("sys.argv", ["binance-merge-parquet-s3", "--symbol", "BTCUSDT", "--bucket", "bkt"]),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.run_for_symbol", side_effect=OSError("S3 unavailable")),
+            pytest.raises(SystemExit) as exc,
+        ):
+            run()
+        assert exc.value.code == 1
+
+    def test_merge_raises_on_partial_delete_failure(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
+            _shape_usdm_klines_df,
+        )
+        from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import (
+            run_for_symbol,
+        )
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            write_parquet_v3_local,
+        )
+
+        t0 = 1704067200000
+        part1 = tmp_path / "part.1.parquet"
+        part2 = tmp_path / "part.2.parquet"
+        write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0, "100.0")]), part1)
+        write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0 + 60_000, "101.0")]), part2)
+
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=2),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_prefix", return_value=str(tmp_path)),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(tmp_path / "part.*.parquet")),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys", return_value=[str(part1), str(part2)]),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.write_parquet_to_s3", side_effect=lambda df, p: write_parquet_v3_local(df, Path(p))),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.delete_s3_keys", return_value=1),
+            pytest.raises(RuntimeError, match="cleanup incomplete"),
+        ):
+            run_for_symbol("BTCUSDT", "local-mock", "ignored", "BinanceUSDM")
+
+        merged_file = tmp_path / "part.00000.parquet"
+        assert merged_file.exists()
+        assert pq.read_table(merged_file).num_rows == 2
 
 
 @pytest.mark.integration
@@ -1431,12 +1695,14 @@ class TestUsdmAndFundingLiveBinanceIntegration:
         assert kline_df.index.name == "date"
         assert str(kline_df.index.tz) == "UTC"
         assert "quote_asset_volume" in kline_df.columns
+        assert kline_df["number_of_trades"].dtype == "int64"
 
         funding_df = download_funding_rate("BTCUSDT", start_dt, end_dt)
         assert not funding_df.empty
         assert funding_df.index.name == "date"
         assert str(funding_df.index.tz) == "UTC"
         assert "funding_rate" in funding_df.columns
+        assert funding_df["mark_price"].dtype == "float64"
 
 
 class TestCliEntryPointsAndPackaging:
@@ -1559,12 +1825,61 @@ class TestCliEntryPointsAndPackaging:
         pyproject_path = Path(__file__).resolve().parents[2] / "pyproject.toml"
         text = pyproject_path.read_text(encoding="utf-8")
         for script_name in (
-            "binance-download-usdm",
-            "binance-download-usdm-s3",
-            "binance-download-funding-rate",
-            "binance-download-funding-rate-s3",
+            "binance-download-usdm-perp-1m",
+            "binance-download-usdm-perp-1m-s3",
+            "binance-download-usdm-perp-funding",
+            "binance-download-usdm-perp-funding-s3",
+            "binance-auto-update-usdm-s3",
         ):
             assert script_name in text
+
+    def test_cli_default_roots_and_1m_only_guard(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance_s3 import (
+            parse_arguments as parse_funding_s3,
+        )
+        from groai_fi_datastore_shared.Binance.cli.download_usdm_binance import (
+            run as run_usdm_local,
+        )
+        from groai_fi_datastore_shared.Binance.cli.download_usdm_binance import (
+            run_for_symbol as usdm_local_fn,
+        )
+        from groai_fi_datastore_shared.Binance.cli.download_usdm_binance_s3 import (
+            parse_arguments as parse_usdm_s3,
+        )
+        from groai_fi_datastore_shared.Binance.cli.download_usdm_binance_s3 import (
+            run as run_usdm_s3,
+        )
+        from groai_fi_datastore_shared.Binance.cli.download_usdm_binance_s3 import (
+            run_for_symbol as usdm_s3_fn,
+        )
+
+        assert parse_usdm_s3(["--symbol", "BTCUSDT"]).price_root == "usdm_perp_1m_v3.parquet"
+        assert parse_funding_s3(["--symbol", "BTCUSDT"]).funding_root == "usdm_perp_funding_v3.parquet"
+
+        with pytest.raises(SystemExit) as exc:
+            run_usdm_local(["--symbol", "BTCUSDT", "--path", str(tmp_path), "--tframe", "15m"])
+        assert exc.value.code == 1
+
+        with pytest.raises(SystemExit) as exc:
+            run_usdm_s3(["--symbol", "BTCUSDT", "--bucket", "bkt", "--tframe", "15m"])
+        assert exc.value.code == 1
+
+        with pytest.raises(ValueError, match="1m-only"):
+            usdm_local_fn(
+                "BTCUSDT",
+                "15m",
+                str(tmp_path / "usdm_perp_1m_v3.parquet"),
+                datetime(2024, 1, 1, tzinfo=timezone.utc),
+            )
+
+        with pytest.raises(ValueError, match="1m-only"):
+            usdm_s3_fn(
+                "BTCUSDT",
+                "15m",
+                "bkt",
+                "usdm_perp_1m_v3.parquet",
+                datetime(2024, 1, 1, tzinfo=timezone.utc),
+            )
 
     def test_cli_rejects_invalid_chunk_rows_and_negative_pause(self, tmp_path):
         from groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance import (
@@ -1600,9 +1915,719 @@ class TestCliEntryPointsAndPackaging:
         with pytest.raises(ValueError, match="chunk_rows"):
             usdm_local_fn("BTCUSDT", "1m", str(tmp_path), datetime(2024, 1, 1, tzinfo=timezone.utc), chunk_rows=0)
         with pytest.raises(ValueError, match="pause"):
-            usdm_s3_fn("BTCUSDT", "1m", "bkt", "usdm_prices_v3.parquet", datetime(2024, 1, 1, tzinfo=timezone.utc), pause=-1.0)
+            usdm_s3_fn("BTCUSDT", "1m", "bkt", "usdm_perp_1m_v3.parquet", datetime(2024, 1, 1, tzinfo=timezone.utc), pause=-1.0)
+
+    def test_cli_rejects_inverted_or_equal_date_range(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance import (
+            run as run_funding_local,
+        )
+        from groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance_s3 import (
+            run as run_funding_s3,
+        )
+        from groai_fi_datastore_shared.Binance.cli.download_usdm_binance import (
+            run as run_usdm_local,
+        )
+        from groai_fi_datastore_shared.Binance.cli.download_usdm_binance_s3 import (
+            run as run_usdm_s3,
+        )
+
+        cli_specs = (
+            (run_usdm_local, ["--path", str(tmp_path)], "groai_fi_datastore_shared.Binance.cli.download_usdm_binance.run_for_symbol"),
+            (run_funding_local, ["--path", str(tmp_path)], "groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance.run_for_symbol"),
+            (run_usdm_s3, ["--bucket", "bkt"], "groai_fi_datastore_shared.Binance.cli.download_usdm_binance_s3.run_for_symbol"),
+            (run_funding_s3, ["--bucket", "bkt"], "groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance_s3.run_for_symbol"),
+        )
+        for cli_run, extra, target in cli_specs:
+            for start_s, end_s in (("2025/01/01", "2024/01/01"), ("2024/01/01", "2024/01/01")):
+                with patch(target) as mock_fn:
+                    with pytest.raises(SystemExit) as exc:
+                        cli_run(["--symbol", "BTCUSDT", *extra, "--start-date", start_s, "--end-date", end_s])
+                    assert exc.value.code == 1
+                    mock_fn.assert_not_called()
 
 
+class TestDownloaderValidationAndAtomicLock:
+    """Direct Python API validation and atomic FileLock.refresh() tests."""
 
+    def test_downloader_direct_api_rejects_invalid_params_before_client_call(self):
+        from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
+            _call_with_retry,
+            download_funding_rate,
+            download_usdm_klines,
+            iter_funding_rate,
+            iter_usdm_klines,
+        )
+
+        fake_client = MagicMock()
+        start_dt = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        end_dt = datetime(2024, 1, 2, tzinfo=timezone.utc)
+
+        for kwargs in (
+            {"max_retries": -1},
+            {"retry_backoff": -0.1},
+            {"pause": -0.1},
+            {"limit": 0},
+        ):
+            with pytest.raises(ValueError):
+                download_usdm_klines("BTCUSDT", "1m", start_dt, end_dt, client=fake_client, **kwargs)
+            with pytest.raises(ValueError):
+                download_funding_rate("BTCUSDT", start_dt, end_dt, client=fake_client, **kwargs)
+
+        for kwargs in (
+            {"chunk_rows": 0},
+            {"chunk_rows": -5},
+            {"chunk_rows": None},
+            {"max_retries": -1},
+            {"retry_backoff": -0.1},
+            {"pause": -0.1},
+            {"limit": 0},
+        ):
+            with pytest.raises(ValueError):
+                iter_usdm_klines("BTCUSDT", "1m", start_dt, end_dt, client=fake_client, **kwargs)
+            with pytest.raises(ValueError):
+                iter_funding_rate("BTCUSDT", start_dt, end_dt, client=fake_client, **kwargs)
+
+        with pytest.raises(ValueError, match="max_retries"):
+            _call_with_retry(lambda: [], max_retries=-1)
+        with pytest.raises(ValueError, match="retry_backoff"):
+            _call_with_retry(lambda: [], retry_backoff=-0.1)
+        with pytest.raises(ValueError, match="max_retry_after"):
+            _call_with_retry(lambda: [], max_retry_after=-1.0)
+
+        fake_client.futures_klines.assert_not_called()
+        fake_client.futures_funding_rate.assert_not_called()
+
+    def test_file_lock_refresh_is_atomic_and_cleans_up_on_replace_failure(self, tmp_path):
+        import json
+        import logging
+
+        from groai_fi_datastore_shared.Binance.helper import FileLock
+
+        lock_path = tmp_path / ".write.lock"
+        lock = FileLock(lock_path, logging.getLogger("test_lock"), safety_buffer=0)
+        lock.acquire()
+        try:
+            with patch("groai_fi_datastore_shared.Binance.helper.os.replace", wraps=os.replace) as mock_replace:
+                lock.refresh()
+                assert mock_replace.call_count == 1
+            data = json.loads(lock_path.read_text(encoding="utf-8"))
+            assert data["pid"] == os.getpid()
+            assert list(tmp_path.glob("*.tmp")) == []
+
+            orig_text = lock_path.read_text(encoding="utf-8")
+            with (
+                patch("groai_fi_datastore_shared.Binance.helper.os.replace", side_effect=OSError("disk full")),
+                pytest.raises(OSError, match="disk full"),
+            ):
+                lock.refresh()
+            assert lock_path.read_text(encoding="utf-8") == orig_text
+            assert list(tmp_path.glob("*.tmp")) == []
+        finally:
+            lock.release()
+
+
+class TestSpotOnlyGuardsAndAutoUpdateS3:
+    """Spot-only CLI runtime guards and auto_update_prices_s3 merge-branch output tests."""
+
+    def test_spot_only_clis_reject_usdm_exchange_and_non_spot_roots(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.cli.auto_update_prices import (
+            main as auto_update_local_main,
+        )
+        from groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3 import (
+            main as auto_update_s3_main,
+        )
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance import (
+            run as download_spot_local_run,
+        )
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import (
+            run as download_spot_s3_run,
+        )
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import (
+            run_for_symbol as download_spot_s3_fn,
+        )
+        from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices import (
+            run as merge_spot_local_run,
+        )
+
+        non_spot_roots = (
+            "usdm_perp_1m_v3.parquet",
+            "usdm_perp_funding_v3.parquet",
+            "usdm_prices_v3.parquet",
+            "funding_rates_v3.parquet",
+        )
+
+        # S3 Spot CLIs fail fast before touching S3 or DuckDB
+        for args_list in (
+            ["--bucket", "bkt", "--exchange", "BinanceUSDM"],
+            *[
+                ["--bucket", "bkt", "--price-root", root]
+                for root in non_spot_roots
+            ],
+        ):
+            with (
+                patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.list_s3_symbols") as mock_list,
+                pytest.raises(SystemExit) as exc,
+            ):
+                auto_update_s3_main(args_list)
+            assert exc.value.code == 1
+            mock_list.assert_not_called()
+
+            with (
+                patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.run_for_symbol") as mock_dl,
+                pytest.raises(SystemExit) as exc,
+            ):
+                download_spot_s3_run(["--symbol", "BTCUSDT", *args_list])
+            assert exc.value.code == 1
+            mock_dl.assert_not_called()
+
+        with pytest.raises(ValueError, match="Spot-only"):
+            download_spot_s3_fn(
+                "BTCUSDT", "1m", "bkt", "usdm_perp_1m_v3.parquet",
+                datetime(2024, 1, 1, tzinfo=timezone.utc), "Binance",
+            )
+
+        # Local Spot CLIs fail fast before reading local directories or downloading
+        for args_list in (
+            ["--exchange", "BinanceUSDM", "--path", str(tmp_path / "prices_v3.parquet")],
+            *[
+                ["--exchange", "Binance", "--path", str(tmp_path / root)]
+                for root in non_spot_roots
+            ],
+        ):
+            with pytest.raises(SystemExit) as exc:
+                auto_update_local_main(args_list)
+            assert exc.value.code == 1
+
+            with (
+                patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices.load_base_price") as mock_load,
+                pytest.raises(SystemExit) as exc,
+            ):
+                merge_spot_local_run([*args_list, "--symbol", "BTCUSDT", "--interval_base", "1m"])
+            assert exc.value.code == 1
+            mock_load.assert_not_called()
+
+            with (
+                patch("groai_fi_datastore_shared.Binance.cli.download_price_binance.run_binance") as mock_dl_local,
+                pytest.raises(SystemExit) as exc,
+            ):
+                download_spot_local_run([*args_list, "--symbol", "BTCUSDT", "--start_date", "2024/01/01"])
+            assert exc.value.code == 1
+            mock_dl_local.assert_not_called()
+
+    def test_auto_update_prices_s3_merge_branches(self, capsys):
+        from groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3 import (
+            main as auto_update_s3_main,
+        )
+
+        # 1. merge_symbol returns True
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.list_s3_symbols", return_value=["BTCUSDT"]),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.get_active_spot_symbols", return_value={"BTCUSDT"}),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.download_symbol", return_value=5),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.count_parts_s3", return_value=60),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.merge_symbol", return_value=True),
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_s3_main(["--bucket", "bkt"])
+        assert exc.value.code == 0
+        out = capsys.readouterr().out
+        assert "✓ Merged → part.00000.parquet" in out
+        assert "Success: 1" in out
+        assert "Failed:  0" in out
+
+        # 2. merge_symbol returns False (0 rows)
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.list_s3_symbols", return_value=["BTCUSDT"]),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.get_active_spot_symbols", return_value={"BTCUSDT"}),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.download_symbol", return_value=0),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.count_parts_s3", return_value=60),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.merge_symbol", return_value=False),
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_s3_main(["--bucket", "bkt"])
+        assert exc.value.code == 0
+        out = capsys.readouterr().out
+        assert "Nothing to merge (0 rows found)" in out
+        assert "✓ Merged" not in out
+        assert "Success: 1" in out
+        assert "Failed:  0" in out
+
+        # 3. merge_symbol raises -> exits 1
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.list_s3_symbols", return_value=["BTCUSDT"]),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.get_active_spot_symbols", return_value={"BTCUSDT"}),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.download_symbol", return_value=5),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.count_parts_s3", return_value=60),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.merge_symbol", side_effect=RuntimeError("S3 503")),
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_s3_main(["--bucket", "bkt"])
+        assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert "✗ Merge failed" in out
+        assert "✓ Merged" not in out
+        assert "Success: 0" in out
+        assert "Failed:  1" in out
+
+    def test_auto_update_prices_s3_startup_exits(self):
+        from groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3 import (
+            main as auto_update_s3_main,
+        )
+
+        env_no_bucket = {k: v for k, v in os.environ.items() if k != "S3_BUCKET_NAME"}
+        with (
+            patch.dict(os.environ, env_no_bucket, clear=True),
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_s3_main([])
+        assert exc.value.code == 1
+
+        with pytest.raises(SystemExit) as exc:
+            auto_update_s3_main(["--bucket", "bkt", "--merge-threshold", "-1"])
+        assert exc.value.code == 1
+
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.list_s3_symbols",
+                side_effect=RuntimeError("S3 timeout"),
+            ),
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_s3_main(["--bucket", "bkt"])
+        assert exc.value.code == 1
+
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.list_s3_symbols",
+                return_value=[],
+            ),
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_s3_main(["--bucket", "bkt"])
+        assert exc.value.code == 0
+
+    def test_auto_update_prices_s3_threshold_boundary_no_delete_and_error_isolation(self, capsys):
+        from groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3 import (
+            main as auto_update_s3_main,
+        )
+
+        # Threshold boundary: part_count == merge_threshold (50) skips merge and exits 0
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.list_s3_symbols", return_value=["BTCUSDT"]),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.get_active_spot_symbols", return_value={"BTCUSDT"}),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.download_symbol", return_value=3),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.count_parts_s3", return_value=50),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.merge_symbol") as mock_merge,
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_s3_main(["--bucket", "bkt", "--merge-threshold", "50"])
+        assert exc.value.code == 0
+        mock_merge.assert_not_called()
+        assert "Skipping merge" in capsys.readouterr().out
+
+        # part_count == 51 triggers merge, forwards --no-delete-parts, and exits 0
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.list_s3_symbols", return_value=["BTCUSDT"]),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.get_active_spot_symbols", return_value={"BTCUSDT"}),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.download_symbol", return_value=3),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.count_parts_s3", return_value=51),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.merge_symbol", return_value=True) as mock_merge,
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_s3_main(["--bucket", "bkt", "--merge-threshold", "50", "--no-delete-parts"])
+        assert exc.value.code == 0
+        mock_merge.assert_called_once_with(
+            symbol="BTCUSDT",
+            bucket="bkt",
+            price_root="prices_v3.parquet",
+            exchange="Binance",
+            no_delete_parts=True,
+        )
+        assert "✓ Merged → part.00000.parquet" in capsys.readouterr().out
+
+        # Per-symbol download error isolation: BADUSDT failure does not abort BTCUSDT, exits 1
+        def download_side_effect(**kwargs):
+            if kwargs["symbol"] == "BADUSDT":
+                raise RuntimeError("API down")
+            return 10
+
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.list_s3_symbols",
+                return_value=["BADUSDT", "BTCUSDT"],
+            ),
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.get_active_spot_symbols",
+                return_value={"BADUSDT", "BTCUSDT"},
+            ),
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.download_symbol",
+                side_effect=download_side_effect,
+            ),
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.count_parts_s3",
+                return_value=5,
+            ) as mock_count,
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_s3_main(["--bucket", "bkt"])
+        assert exc.value.code == 1
+
+        mock_count.assert_called_once_with("bkt", "prices_v3.parquet", "Binance", "BTCUSDT")
+        out = capsys.readouterr().out
+        assert "✗ Download failed" in out
+        assert "Success: 1" in out
+        assert "Failed:  1" in out
+        assert "Total:   2" in out
+
+
+class TestParquetV3UtilsEdgeCases:
+    """Offline edge-case tests for parquet_v3_utils local writers and readers."""
+
+    def test_write_parquet_v3_local_cleans_up_temp_file_on_failure(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            write_parquet_v3_local,
+        )
+
+        dates = pd.date_range("2024-01-01", periods=1, freq="1min", tz="UTC")
+        df = pd.DataFrame(
+            {"yymm": ["2401"], "open": [100.0]},
+            index=pd.Index(dates, name="date"),
+        )
+        dest = tmp_path / "part.1.parquet"
+
+        # Subcase A: pq.write_table fails -> no target file and no leftover *.tmp
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.parquet_v3_utils.pq.write_table",
+                side_effect=OSError("disk full"),
+            ),
+            pytest.raises(OSError, match="disk full"),
+        ):
+            write_parquet_v3_local(df, dest)
+        assert not dest.exists()
+        assert list(tmp_path.glob("*.tmp")) == []
+
+        # Subcase B: write valid initial file, then fail os.replace -> original preserved, no *.tmp
+        write_parquet_v3_local(df, dest)
+        orig_bytes = dest.read_bytes()
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.parquet_v3_utils.os.replace",
+                side_effect=OSError("replace failed"),
+            ),
+            pytest.raises(OSError, match="replace failed"),
+        ):
+            write_parquet_v3_local(df, dest)
+        assert dest.read_bytes() == orig_bytes
+        assert list(tmp_path.glob("*.tmp")) == []
+
+    def test_next_part_path_increments_on_same_ms_collision(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            next_part_path,
+        )
+
+        (tmp_path / "part.1704067200000.parquet").touch()
+        (tmp_path / "part.1704067200001.parquet").touch()
+
+        with patch(
+            "groai_fi_datastore_shared.Binance.cli.parquet_v3_utils.time.time",
+            return_value=1704067200.0,
+        ):
+            path = next_part_path(tmp_path)
+
+        assert path == tmp_path / "part.1704067200002.parquet"
+
+    def test_get_max_date_local_handles_missing_dir_empty_and_null_parts(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            get_max_date_local,
+            write_parquet_v3_local,
+        )
+
+        # Missing directory
+        assert get_max_date_local(tmp_path / "missing") is None
+
+        # Empty directory
+        symbol_dir = tmp_path / "BTCUSDT"
+        symbol_dir.mkdir()
+        assert get_max_date_local(symbol_dir) is None
+
+        # 0-row v3 parquet file
+        empty_df = pd.DataFrame(
+            {"yymm": pd.Series([], dtype="object"), "open": pd.Series([], dtype="float64")},
+            index=pd.DatetimeIndex([], tz="UTC", name="date"),
+        )
+        write_parquet_v3_local(empty_df, symbol_dir / "part.1.parquet")
+        assert get_max_date_local(symbol_dir) is None
+
+        # All-null 'date' column
+        pq.write_table(
+            pa.table({"date": pa.array([None], type=pa.timestamp("us", tz="UTC"))}),
+            symbol_dir / "part.2.parquet",
+        )
+        assert get_max_date_local(symbol_dir) is None
+
+        # Valid part alongside empty/null parts
+        valid_dt = datetime(2024, 1, 2, 3, 4, tzinfo=timezone.utc)
+        valid_df = pd.DataFrame(
+            {"yymm": ["2401"], "open": [42000.0]},
+            index=pd.DatetimeIndex([valid_dt], tz="UTC", name="date"),
+        )
+        write_parquet_v3_local(valid_df, symbol_dir / "part.3.parquet")
+        assert get_max_date_local(symbol_dir) == valid_dt
+
+
+class TestDelistingProtectionAndAutoUpdateUsdmS3:
+    """Delisting protection via exchangeInfo and binance-auto-update-usdm-s3 tests."""
+
+    def test_active_symbol_helpers_and_parse_skip_symbols(self):
+        from binance.exceptions import BinanceAPIException
+
+        from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
+            get_active_usdm_symbols,
+        )
+        from groai_fi_datastore_shared.Binance.cli.shared import (
+            get_active_spot_symbols,
+            parse_skip_symbols,
+        )
+
+        assert parse_skip_symbols("") == set()
+        assert parse_skip_symbols(" lunaUsdt , , fttusdt ") == {"LUNAUSDT", "FTTUSDT"}
+
+        resp_503 = SimpleNamespace(headers={"Retry-After": "0"}, request=None)
+        err_503 = BinanceAPIException(resp_503, 503, '{"msg": "Service Unavailable"}')
+
+        fake_client = MagicMock()
+        fake_client.get_exchange_info.side_effect = [
+            err_503,
+            {
+                "symbols": [
+                    {"symbol": "BTCUSDT", "status": "TRADING"},
+                    {"symbol": "LUNAUSDT", "status": "BREAK"},
+                    {"symbol": "ETHUSDT", "status": "TRADING"},
+                ]
+            },
+        ]
+        assert get_active_spot_symbols(client=fake_client, retry_backoff=0.0, sleep_fn=lambda _: None) == {
+            "BTCUSDT",
+            "ETHUSDT",
+        }
+
+        fake_client.futures_exchange_info.side_effect = [
+            err_503,
+            {
+                "symbols": [
+                    {"symbol": "BTCUSDT", "status": "TRADING"},
+                    {"symbol": "LUNA2USDT", "status": "SETTLING"},
+                    {"symbol": "SOLUSDT", "status": "TRADING"},
+                ]
+            },
+        ]
+        assert get_active_usdm_symbols(client=fake_client, retry_backoff=0.0, sleep_fn=lambda _: None) == {
+            "BTCUSDT",
+            "SOLUSDT",
+        }
+
+        fake_client.get_exchange_info.side_effect = None
+        fake_client.get_exchange_info.return_value = {"bad": []}
+        with pytest.raises(ValueError, match="get_exchange_info"):
+            get_active_spot_symbols(client=fake_client)
+
+        fake_client.futures_exchange_info.side_effect = None
+        fake_client.futures_exchange_info.return_value = {"symbols": [{"symbol": "DEAD", "status": "CLOSE"}]}
+        with pytest.raises(RuntimeError, match="0 TRADING"):
+            get_active_usdm_symbols(client=fake_client)
+
+    def test_spot_auto_updaters_skip_delisted_and_support_flags(self, tmp_path, capsys):
+        from groai_fi_datastore_shared.Binance.cli.auto_update_prices import (
+            main as auto_update_local_main,
+        )
+        from groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3 import (
+            main as auto_update_s3_main,
+        )
+
+        # S3: BTCUSDT active, LUNAUSDT delisted, ETHUSDT explicitly skipped via --skip-symbols
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.list_s3_symbols", return_value=["BTCUSDT", "ETHUSDT", "LUNAUSDT"]),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.get_active_spot_symbols", return_value={"BTCUSDT", "ETHUSDT"}),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.download_symbol", return_value=1) as mock_dl_s3,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.count_parts_s3", return_value=1),
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_s3_main(["--bucket", "bkt", "--skip-symbols", "ethusdt"])
+        assert exc.value.code == 0
+        mock_dl_s3.assert_called_once()
+        assert mock_dl_s3.call_args.kwargs["symbol"] == "BTCUSDT"
+        out = capsys.readouterr().out
+        assert "delisted/inactive" in out
+        assert "Skipped: 2" in out
+
+        # S3: --include-inactive bypasses get_active_spot_symbols
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.list_s3_symbols", return_value=["LUNAUSDT"]),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.get_active_spot_symbols") as mock_active_s3,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.download_symbol", return_value=0) as mock_dl_s3,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.count_parts_s3", return_value=1),
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_s3_main(["--bucket", "bkt", "--include-inactive"])
+        assert exc.value.code == 0
+        mock_active_s3.assert_not_called()
+        mock_dl_s3.assert_called_once()
+
+        # S3: get_active_spot_symbols error exits 1 cleanly
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.list_s3_symbols", return_value=["BTCUSDT"]),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices_s3.get_active_spot_symbols", side_effect=RuntimeError("API down")),
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_s3_main(["--bucket", "bkt"])
+        assert exc.value.code == 1
+
+        # Local: creates empty symbol dirs so discovery works; skips LUNAUSDT while preserving folder
+        exchange_dir = tmp_path / "prices_v3.parquet" / "exchange=Binance"
+        (exchange_dir / "symbol=BTCUSDT").mkdir(parents=True)
+        (exchange_dir / "symbol=LUNAUSDT").mkdir(parents=True)
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices.get_active_spot_symbols", return_value={"BTCUSDT"}),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices.get_last_date", return_value=datetime(2024, 1, 1)),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices.download_symbol", return_value=True) as mock_dl_local,
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_local_main(["--path", str(tmp_path / "prices_v3.parquet")])
+        assert exc.value.code == 0
+        mock_dl_local.assert_called_once()
+        assert mock_dl_local.call_args.args[0] == "BTCUSDT"
+        assert (exchange_dir / "symbol=LUNAUSDT").exists()
+        out = capsys.readouterr().out
+        assert "Skipped: 1" in out
+
+        # Local: download_symbol returning False increments fail_count and exits 1
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices.get_active_spot_symbols", return_value={"BTCUSDT"}),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices.get_last_date", return_value=datetime(2024, 1, 1)),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_prices.download_symbol", return_value=False),
+            pytest.raises(SystemExit) as exc,
+        ):
+            auto_update_local_main(["--path", str(tmp_path / "prices_v3.parquet")])
+        assert exc.value.code == 1
+
+    def test_auto_update_usdm_s3_all_datasets_and_delisting_skip(self, capsys):
+        from groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3 import (
+            main as usdm_auto_main,
+        )
+
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.list_s3_symbols",
+                side_effect=[["BTCUSDT", "LUNA2USDT"], ["BTCUSDT", "ETHUSDT"]],
+            ) as mock_list,
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.get_active_usdm_symbols",
+                return_value={"BTCUSDT", "ETHUSDT"},
+            ) as mock_active,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.download_usdm_symbol", return_value=10) as mock_dl_k,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.download_funding_symbol", return_value=3) as mock_dl_f,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.count_parts_s3", side_effect=[60, 1]),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.merge_symbol", return_value=True) as mock_merge,
+            pytest.raises(SystemExit) as exc,
+        ):
+            usdm_auto_main(["--bucket", "bkt", "--skip-symbols", "ETHUSDT"])
+        assert exc.value.code == 0
+        assert mock_list.call_count == 2
+        mock_active.assert_called_once()
+        mock_dl_k.assert_called_once()
+        assert mock_dl_k.call_args.kwargs["symbol"] == "BTCUSDT"
+        mock_dl_f.assert_called_once()
+        assert mock_dl_f.call_args.kwargs["symbol"] == "BTCUSDT"
+        mock_merge.assert_called_once()
+        out = capsys.readouterr().out
+        assert "Success: 2" in out
+        assert "Skipped: 2" in out
+        assert "Failed:  0" in out
+
+    def test_auto_update_usdm_s3_dataset_filters_empty_and_errors(self):
+        from groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3 import (
+            main as usdm_auto_main,
+        )
+
+        # --dataset klines only
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.list_s3_symbols", return_value=["BTCUSDT"]) as mock_list,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.get_active_usdm_symbols", return_value={"BTCUSDT"}),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.download_usdm_symbol", return_value=2) as mock_dl_k,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.download_funding_symbol") as mock_dl_f,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.count_parts_s3", return_value=1),
+            pytest.raises(SystemExit) as exc,
+        ):
+            usdm_auto_main(["--bucket", "bkt", "--dataset", "klines"])
+        assert exc.value.code == 0
+        mock_list.assert_called_once_with("bkt", "usdm_perp_1m_v3.parquet", "BinanceUSDM")
+        mock_dl_k.assert_called_once()
+        mock_dl_f.assert_not_called()
+
+        # --dataset funding + --include-inactive
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.list_s3_symbols", return_value=["LUNA2USDT"]) as mock_list,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.get_active_usdm_symbols") as mock_active,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.download_usdm_symbol") as mock_dl_k,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.download_funding_symbol", return_value=1) as mock_dl_f,
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.count_parts_s3", return_value=1),
+            pytest.raises(SystemExit) as exc,
+        ):
+            usdm_auto_main(["--bucket", "bkt", "--dataset", "funding", "--include-inactive"])
+        assert exc.value.code == 0
+        mock_list.assert_called_once_with("bkt", "usdm_perp_funding_v3.parquet", "BinanceUSDM")
+        mock_active.assert_not_called()
+        mock_dl_k.assert_not_called()
+        mock_dl_f.assert_called_once()
+
+        # 0 symbols exits 0 without querying Binance futures_exchange_info
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.list_s3_symbols", return_value=[]),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.get_active_usdm_symbols") as mock_active,
+            pytest.raises(SystemExit) as exc,
+        ):
+            usdm_auto_main(["--bucket", "bkt"])
+        assert exc.value.code == 0
+        mock_active.assert_not_called()
+
+        # Validation failures exit 1
+        env_no_bucket = {k: v for k, v in os.environ.items() if k != "S3_BUCKET_NAME"}
+        with patch.dict(os.environ, env_no_bucket, clear=True):
+            with pytest.raises(SystemExit) as exc:
+                usdm_auto_main([])
+            assert exc.value.code == 1
+
+        for bad_argv in (
+            ["--bucket", "bkt", "--exchange", "Binance"],
+            ["--bucket", "bkt", "--price-root", "prices_v3.parquet"],
+            ["--bucket", "bkt", "--funding-root", "prices_v3.parquet"],
+            ["--bucket", "bkt", "--merge-threshold", "-1"],
+            ["--bucket", "bkt", "--chunk-rows", "0"],
+            ["--bucket", "bkt", "--pause", "-0.1"],
+        ):
+            with pytest.raises(SystemExit) as exc:
+                usdm_auto_main(bad_argv)
+            assert exc.value.code == 1
+
+        # futures_exchange_info failure exits 1
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.list_s3_symbols", return_value=["BTCUSDT"]),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.get_active_usdm_symbols", side_effect=RuntimeError("API down")),
+            pytest.raises(SystemExit) as exc,
+        ):
+            usdm_auto_main(["--bucket", "bkt", "--dataset", "klines"])
+        assert exc.value.code == 1
+
+        # Per-symbol failure increments fail_count and exits 1
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.list_s3_symbols", return_value=["BTCUSDT"]),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.get_active_usdm_symbols", return_value={"BTCUSDT"}),
+            patch("groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3.download_usdm_symbol", side_effect=RuntimeError("boom")),
+            pytest.raises(SystemExit) as exc,
+        ):
+            usdm_auto_main(["--bucket", "bkt", "--dataset", "klines"])
+        assert exc.value.code == 1
 
 

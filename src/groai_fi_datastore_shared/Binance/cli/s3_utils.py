@@ -19,6 +19,11 @@ if TYPE_CHECKING:
 
 # ── DuckDB configuration ─────────────────────────────────────────────────────
 
+def _sql_quote(value: str) -> str:
+    """Return a single-quoted SQL string literal with embedded quotes escaped."""
+    return "'" + value.replace("'", "''") + "'"
+
+
 def configure_duckdb_s3(con: Any) -> Any:
     """
     Load the httpfs extension and configure S3-compatible credentials.
@@ -28,11 +33,14 @@ def configure_duckdb_s3(con: Any) -> Any:
     # Strip scheme so DuckDB receives only the host (e.g. t3.storageapi.dev)
     endpoint = endpoint_raw.replace("https://", "").replace("http://", "").rstrip("/")
 
-    con.execute("INSTALL httpfs; LOAD httpfs;")
+    try:
+        con.execute("LOAD httpfs;")
+    except Exception:
+        con.execute("INSTALL httpfs; LOAD httpfs;")
     con.execute(f"""
-        SET s3_endpoint='{endpoint}';
-        SET s3_access_key_id='{os.environ["S3_ACCESS_KEY_ID"]}';
-        SET s3_secret_access_key='{os.environ["S3_SECRET_ACCESS_KEY"]}';
+        SET s3_endpoint={_sql_quote(endpoint)};
+        SET s3_access_key_id={_sql_quote(os.environ["S3_ACCESS_KEY_ID"])};
+        SET s3_secret_access_key={_sql_quote(os.environ["S3_SECRET_ACCESS_KEY"])};
         SET s3_region='auto';
         SET s3_url_style='path';
     """)
@@ -100,10 +108,17 @@ def get_max_date_s3(
         return None
 
 
-def count_rows_s3(con: Any, s3_glob: str, *, distinct_col: str | None = None) -> int:
+def count_rows_s3(
+    con: Any,
+    s3_glob: str,
+    *,
+    distinct_col: str | None = None,
+    raise_on_error: bool = False,
+) -> int:
     """
     Return the row count (or distinct count for distinct_col) across parquet files matching s3_glob.
     Used for merge validation.
+    When raise_on_error=True, re-raises query/S3 errors instead of returning 0.
     """
     agg_expr = f'COUNT(DISTINCT "{distinct_col}")' if distinct_col else "COUNT(*)"
     try:
@@ -112,6 +127,8 @@ def count_rows_s3(con: Any, s3_glob: str, *, distinct_col: str | None = None) ->
         ).fetchone()
         return int(row[0]) if row else 0
     except Exception:
+        if raise_on_error:
+            raise
         return 0
 
 

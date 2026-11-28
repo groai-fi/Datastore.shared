@@ -24,10 +24,10 @@ Required env vars:
     S3_ENDPOINT_URL, S3_BUCKET_NAME, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY
     BINANCE_API_KEY, BINANCE_API_SECRET
 """
+import argparse
 import os
 import sys
 import time
-import argparse
 from datetime import datetime, timedelta, timezone
 
 import duckdb
@@ -37,19 +37,20 @@ from groai_fi_datastore_shared.Binance import schema
 from groai_fi_datastore_shared.Binance.BinanceMarketDataDownloader import (
     download_data_from_binance_1minute,
 )
-from groai_fi_datastore_shared.Binance.utils import readable_error
 from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     configure_duckdb_s3,
-    get_s3_prefix,
-    get_s3_glob,
+    count_parts_s3,
     get_max_date_s3,
+    get_s3_glob,
+    get_s3_prefix,
     write_parquet_to_s3,
 )
-
+from groai_fi_datastore_shared.Binance.cli.shared import validate_spot_only_target
+from groai_fi_datastore_shared.Binance.utils import readable_error
 
 # ── Argument parsing ─────────────────────────────────────────────────────────
 
-def parse_arguments():
+def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(
         description="Download Binance price data and upload to S3 via DuckDB."
     )
@@ -66,7 +67,7 @@ def parse_arguments():
                         help="Fallback start date YYYY/MM/DD — used only when no S3 data exists")
     parser.add_argument("--exchange", type=str, default="Binance",
                         help="Exchange label (default: Binance)")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 # ── DataFrame shaping ────────────────────────────────────────────────────────
@@ -116,7 +117,7 @@ def _shape_df(df: pd.DataFrame, symbol: str, exchange: str) -> pd.DataFrame:
             df[col] = df[col].astype(dtype)
 
     # Select canonical file columns, deduplicate on date, sort, then set as index
-    file_cols = ["date"] + schema.price_parquet_file_columns
+    file_cols = ["date", *schema.price_parquet_file_columns]
     df = df[[c for c in file_cols if c in df.columns]]
     df = df.drop_duplicates(subset=["date"]).sort_values("date")
     df = df.set_index("date")   # date becomes the Parquet row-group index
@@ -139,18 +140,28 @@ def run_for_symbol(
 
     Returns the number of rows uploaded (0 if nothing new).
     """
-    con = configure_duckdb_s3(duckdb.connect())
+    validate_spot_only_target(exchange, price_root, "binance-download-price-s3")
     s3_prefix = get_s3_prefix(bucket, price_root, exchange, symbol)
     s3_glob   = get_s3_glob(bucket, price_root, exchange, symbol)
 
-    existing_max = get_max_date_s3(con, s3_glob)
-    if existing_max is not None:
-        start = existing_max + timedelta(minutes=1)
-        print(f"  [{symbol}] Resuming from S3 MAX(date): {existing_max} → start: {start}")
-    else:
+    part_count = count_parts_s3(bucket, price_root, exchange, symbol)
+    if part_count == 0:
         start = start_date_fallback.replace(tzinfo=timezone.utc) \
             if start_date_fallback.tzinfo is None else start_date_fallback
         print(f"  [{symbol}] No S3 data found; starting from {start}")
+    else:
+        con = configure_duckdb_s3(duckdb.connect())
+        try:
+            existing_max = get_max_date_s3(con, s3_glob, raise_on_error=True)
+        finally:
+            con.close()
+        if existing_max is None:
+            raise RuntimeError(
+                f"S3 prefix {s3_prefix} has {part_count} part file(s) but MAX(date) returned None; "
+                "refusing cold-start fallback to prevent duplicate data."
+            )
+        start = existing_max + timedelta(minutes=1)
+        print(f"  [{symbol}] Resuming from S3 MAX(date): {existing_max} → start: {start}")
 
     now = datetime.now(tz=timezone.utc) + timedelta(minutes=1)
     if start >= now:
@@ -191,9 +202,15 @@ def run_for_symbol(
 
 # ── CLI entry point ──────────────────────────────────────────────────────────
 
-def run():
+def run(argv=None):
     """Main entry point (registered as `binance-download-price-s3` CLI)."""
-    args = parse_arguments()
+    args = parse_arguments(argv)
+
+    try:
+        validate_spot_only_target(args.exchange, args.price_root, "binance-download-price-s3")
+    except ValueError as e:
+        print(f"Error: {e}")
+        sys.exit(1)
 
     if not args.bucket:
         print("Error: S3 bucket not specified. Set --bucket or $S3_BUCKET_NAME.")

@@ -1,17 +1,19 @@
-import os
-import json
-import time
-from pathlib import Path
-from .config import parquet_engine, tw_tz
-from . import schema
-from datetime import datetime
-import dask.dataframe as dd
-from dask.diagnostics import ProgressBar
-import pandas as pd
-import numpy as np
-from typing import Optional
-from . import utils
+import contextlib
 import datetime as dt
+import json
+import os
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+import dask.dataframe as dd
+import numpy as np
+import pandas as pd
+from dask.diagnostics import ProgressBar
+
+from . import schema
+from .config import parquet_engine, tw_tz
 
 
 class FileLock:
@@ -31,7 +33,7 @@ class FileLock:
             try:
                 content = ""
                 try:
-                    with open(self.lock_file, 'r') as f:
+                    with open(self.lock_file) as f:
                         content = f.read().strip()
                 except Exception:
                     pass
@@ -70,10 +72,8 @@ class FileLock:
                         self.logger.warning(f"Found stale/invalid lock file at {self.lock_file}. "
                                             f"Content: '{content[:50]}...'. "
                                             f"Timestamp: {timestamp_str} (age: {lock_age}s > {self.max_wait_time}s). Removing it.")
-                        try:
+                        with contextlib.suppress(FileNotFoundError):
                             self.lock_file.unlink()
-                        except FileNotFoundError:
-                            pass  # Already removed by another process
             except Exception as e:
                 self.logger.error(f"Error checking stale lock file at {self.lock_file}: {e}")
 
@@ -94,21 +94,40 @@ class FileLock:
             time.sleep(self.safety_buffer)
 
         # Create our own lock file now
-        with open(self.lock_file, 'w') as f:
-            json.dump({
-                "pid": os.getpid(),
-                "timestamp": time.strftime('%Y-%m-%d %H:%M:%S'),
-                "message": f"Locked by process {os.getpid()}"
-            }, f)
+        self._write_lock_file_atomic()
+
+    def _write_lock_file_atomic(self):
+        """Write lock metadata via a same-directory temp file and atomic os.replace."""
+        import contextlib
+        import tempfile
+
+        payload = {
+            "pid": os.getpid(),
+            "timestamp": time.strftime('%Y-%m-%d %H:%M:%S'),
+            "message": f"Locked by process {os.getpid()}"
+        }
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                dir=self.lock_file.parent,
+                prefix=f".{self.lock_file.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = tmp_file.name
+                json.dump(payload, tmp_file)
+                tmp_file.flush()
+            os.replace(tmp_path, self.lock_file)
+        except Exception:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_path)
+            raise
 
     def refresh(self):
         """Refresh lock file timestamp during long-running chunked writes."""
-        with open(self.lock_file, 'w') as f:
-            json.dump({
-                "pid": os.getpid(),
-                "timestamp": time.strftime('%Y-%m-%d %H:%M:%S'),
-                "message": f"Locked by process {os.getpid()}"
-            }, f)
+        self._write_lock_file_atomic()
 
     def release(self):
         if self.lock_file.exists():
@@ -141,7 +160,6 @@ def to_datetime(ms):
     # https://stackoverflow.com/questions/69652691/python-incorrect-date-when-converting-unix-time-to-utc-time
     # https://www.unixtimestamp.com/index.php
     # https://avilpage.com/2014/11/python-unix-timestamp-utc-and-their.html
-    a = datetime.utcfromtimestamp(int(float(ms) / 1000.0))
     origin = datetime.fromtimestamp(int(float(ms) / 1000.0)).astimezone(tw_tz)
     # TODO fix this timezone problem
     return origin
@@ -178,8 +196,8 @@ def save_price_parquet(data, dest_dir, append=True, overwrite=False, n_partition
     - Uses Hive-style partitioning: exchange=X/symbol=Y/part.*.parquet
     """
     print("Binance/save_price_parquet")
-    import re
     import glob
+    import re
 
     # Extract partition information from the directory path
     match = re.search(r'(exchange=[^/]+)/(symbol=[^/]+)', dest_dir)
@@ -329,53 +347,52 @@ def save_price_parquet(data, dest_dir, append=True, overwrite=False, n_partition
         error_msg = str(e)
         
         # Handle schema mismatch with fallback strategy
-        if "Appended dtypes differ" in error_msg or "Schema mismatch" in error_msg:
-            if append:
-                print(f"Schema mismatch detected. Falling back to Read-Concat-Rewrite strategy.")
-                try:
-                    # Read existing data
-                    existing_dd = dd.read_parquet(dest_dir, engine=parquet_engine)
-                    
-                    # Concatenate with new data
-                    combined_dd = dd.concat([existing_dd, data_dd], interleave_partitions=False)
-                    
-                    # Remove duplicates (by index)
-                    combined_dd = combined_dd.reset_index().drop_duplicates(subset='date', keep='last').set_index('date')
-                    
-                    # Sort by index
-                    combined_dd = combined_dd.map_partitions(lambda x: x.sort_index())
-                    
-                    # Repartition for balance
-                    target_partitions = max(10, combined_dd.npartitions // 2)
-                    combined_dd = combined_dd.repartition(npartitions=target_partitions)
-                    
-                    print(f"Rewriting partition with combined dataset ({combined_dd.npartitions} partitions)...")
+        if ("Appended dtypes differ" in error_msg or "Schema mismatch" in error_msg) and append:
+            print("Schema mismatch detected. Falling back to Read-Concat-Rewrite strategy.")
+            try:
+                # Read existing data
+                existing_dd = dd.read_parquet(dest_dir, engine=parquet_engine)
 
-                    # Remove old partition directory
-                    import shutil
-                    shutil.rmtree(dest_dir)
-                    os.makedirs(dest_dir, exist_ok=True)
+                # Concatenate with new data
+                combined_dd = dd.concat([existing_dd, data_dd], interleave_partitions=False)
 
-                    # Write combined data
-                    combined_dd.to_parquet(
-                        root_dir,
-                        compression='snappy',
-                        engine=parquet_engine,
-                        append=False,
-                        overwrite=False,
-                        write_index=True,
-                        partition_on=['exchange', 'symbol'],
-                        name_function=lambda i: f"part.{i:05d}.parquet"
-                    )
+                # Remove duplicates (by index)
+                combined_dd = combined_dd.reset_index().drop_duplicates(subset='date', keep='last').set_index('date')
 
-                    print("Fallback rewrite successful.")
-                    return True
-                    
-                except Exception as e2:
-                    print(f"Fallback failed: {e2}")
-                    import traceback
-                    traceback.print_exc()
-                    raise e2
+                # Sort by index
+                combined_dd = combined_dd.map_partitions(lambda x: x.sort_index())
+
+                # Repartition for balance
+                target_partitions = max(10, combined_dd.npartitions // 2)
+                combined_dd = combined_dd.repartition(npartitions=target_partitions)
+
+                print(f"Rewriting partition with combined dataset ({combined_dd.npartitions} partitions)...")
+
+                # Remove old partition directory
+                import shutil
+                shutil.rmtree(dest_dir)
+                os.makedirs(dest_dir, exist_ok=True)
+
+                # Write combined data
+                combined_dd.to_parquet(
+                    root_dir,
+                    compression='snappy',
+                    engine=parquet_engine,
+                    append=False,
+                    overwrite=False,
+                    write_index=True,
+                    partition_on=['exchange', 'symbol'],
+                    name_function=lambda i: f"part.{i:05d}.parquet"
+                )
+
+                print("Fallback rewrite successful.")
+                return True
+
+            except Exception as e2:
+                print(f"Fallback failed: {e2}")
+                import traceback
+                traceback.print_exc()
+                raise e2
 
         print(f'Error saving data: {e}')
         import traceback
@@ -385,9 +402,10 @@ def save_price_parquet(data, dest_dir, append=True, overwrite=False, n_partition
 
 def create_metadata_file(parquet_dir):
     """Create a _metadata file for a partitioned Parquet dataset"""
-    import pyarrow.parquet as pq
     import glob
     import os
+
+    import pyarrow.parquet as pq
 
     print(f"Creating _metadata file for {parquet_dir}...")
 
@@ -426,7 +444,7 @@ def repartition(dest_dir):
             data_dd.repartition(npartitions=data_dd.npartitions // 10 + 1) \
                 .to_parquet(dest_dir, compression='snappy', engine=parquet_engine, partition_on=['exchange', 'symbol'])
     except Exception as e:
-        print('Error saving data: {0}'.format(e))
+        print(f'Error saving data: {e}')
         raise
 
 
@@ -445,8 +463,9 @@ def load_base_price(exchange, symbol, price_data_path, interval_base, cols=None,
     Returns:
         Dask DataFrame with price data
     """
-    import time
     import datetime as dt
+    import time
+
     from dask.diagnostics import ProgressBar
 
     try:

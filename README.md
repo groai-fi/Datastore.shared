@@ -16,7 +16,7 @@ Shared datastore utilities for **GroAI.fi** — Binance market data downloading,
 - **File Locking** — Safe concurrent writes via `.write.lock` file with stale-lock detection (Local filesystem only)
 - **Order Execution** — `BinanceOrder`, `BinanceClient` with spot and margin support
 - **Backtesting** — `BacktestOrder`, `BacktestOrderData` for strategy simulation
-- **CLI Suite** — 15 distinct CLI commands enabling both isolated local-filesystem and cloud-native S3 workflows
+- **CLI Suite** — 16 distinct CLI commands enabling both isolated local-filesystem and cloud-native S3 workflows
 
 ---
 
@@ -61,7 +61,7 @@ Run data engineering workflows directly onto a mounted drive via Dask and PyArro
 ```bash
 # 1. Download
 binance-download-price --symbol BTCUSDT --tframe 1m --path /path/to/prices_v3.parquet
-# 2. Merge shards (Spot-only — DO NOT run on usdm_prices_v3.parquet or funding_rates_v3.parquet)
+# 2. Merge shards (Spot-only — DO NOT run on usdm_perp_1m_v3.parquet or usdm_perp_funding_v3.parquet)
 binance-merge-parquet --exchange Binance --symbol BTCUSDT --path /path/to/prices_v3.parquet --interval_base 1m
 # 3. Auto-catchup all tracked symbols (Spot-only — prices_v3.parquet / exchange=Binance)
 binance-auto-update --exchange Binance --path /path/to/prices_v3.parquet --tframe 1m
@@ -69,10 +69,10 @@ binance-auto-update --exchange Binance --path /path/to/prices_v3.parquet --tfram
 binance-list-symbols --path /path/to/prices_v3.parquet
 # 5. Clean / remove
 binance-remove-symbol --symbol BTCUSDT --path /path/to/prices_v3.parquet --yes
-# 6. Download USD-M Futures extended klines (Parquet v3, exchange=BinanceUSDM)
-binance-download-usdm --symbol BTCUSDT --tframe 1m --path /path/to/usdm_prices_v3.parquet --start-date 2020/01/01 --pause 0.15 --chunk-rows 100000
-# 7. Download USD-M Futures funding rates (Parquet v3, exchange=BinanceUSDM)
-binance-download-funding-rate --symbol BTCUSDT --path /path/to/funding_rates_v3.parquet --start-date 2019/09/01 --pause 0.1 --chunk-rows 100000
+# 6. Download USD-M Perpetual extended 1m klines (Parquet v3, 1m-only, exchange=BinanceUSDM)
+binance-download-usdm-perp-1m --symbol BTCUSDT --path /path/to/usdm_perp_1m_v3.parquet --start-date 2020/01/01 --pause 0.15 --chunk-rows 100000
+# 7. Download USD-M Perpetual funding rates (Parquet v3, exchange=BinanceUSDM)
+binance-download-usdm-perp-funding --symbol BTCUSDT --path /path/to/usdm_perp_funding_v3.parquet --start-date 2019/09/01 --pause 0.1 --chunk-rows 100000
 ```
 
 ### S3 Storage Commands (Native)
@@ -82,27 +82,30 @@ Run structurally identical commands operating directly on object storage leverag
 binance-download-price-s3 --symbol BTCUSDT --tframe 1m --bucket my-bucket
 # S3 2. Merge shards (Memory optimized via DuckDB; preserves Spot, USD-M & funding schemas)
 binance-merge-parquet-s3 --exchange Binance --symbol BTCUSDT --bucket my-bucket
-# e.g. compact USD-M klines or funding rates:
-# binance-merge-parquet-s3 --price-root usdm_prices_v3.parquet --exchange BinanceUSDM --symbol BTCUSDT --bucket my-bucket
-# binance-merge-parquet-s3 --price-root funding_rates_v3.parquet --exchange BinanceUSDM --symbol BTCUSDT --bucket my-bucket
-# S3 3. Auto-catchup all tracking (Spot-only — DO NOT run on usdm_prices_v3.parquet or funding_rates_v3.parquet)
+# e.g. compact USD-M perp 1m klines or funding rates:
+# binance-merge-parquet-s3 --price-root usdm_perp_1m_v3.parquet --exchange BinanceUSDM --symbol BTCUSDT --bucket my-bucket
+# binance-merge-parquet-s3 --price-root usdm_perp_funding_v3.parquet --exchange BinanceUSDM --symbol BTCUSDT --bucket my-bucket
+# S3 3. Auto-catchup all tracking (Spot-only — DO NOT run on usdm_perp_1m_v3.parquet or usdm_perp_funding_v3.parquet)
+# Skips delisted/inactive symbols via Binance exchangeInfo (use --skip-symbols or --include-inactive to override)
 binance-auto-update-s3 --exchange Binance --bucket my-bucket --tframe 1m
 # S3 4. View S3 inventory
 binance-list-symbols-s3 --bucket my-bucket
 # S3 5. Clean / remove
 binance-remove-symbol-s3 --symbol BTCUSDT --bucket my-bucket --yes
-# S3 6. Download USD-M Futures extended klines (supports --end-date, --pause, --chunk-rows)
-binance-download-usdm-s3 --symbol BTCUSDT --tframe 1m --bucket my-bucket --price-root usdm_prices_v3.parquet --start-date 2020/01/01 --exchange BinanceUSDM
-# S3 7. Download USD-M Futures funding rates (supports --end-date, --pause, --chunk-rows)
-binance-download-funding-rate-s3 --symbol BTCUSDT --bucket my-bucket --funding-root funding_rates_v3.parquet --start-date 2019/09/01 --exchange BinanceUSDM
+# S3 6. Download USD-M Perpetual extended 1m klines (1m-only; supports --end-date, --pause, --chunk-rows)
+binance-download-usdm-perp-1m-s3 --symbol BTCUSDT --bucket my-bucket --price-root usdm_perp_1m_v3.parquet --start-date 2020/01/01 --exchange BinanceUSDM
+# S3 7. Download USD-M Perpetual funding rates (supports --end-date, --pause, --chunk-rows)
+binance-download-usdm-perp-funding-s3 --symbol BTCUSDT --bucket my-bucket --funding-root usdm_perp_funding_v3.parquet --start-date 2019/09/01 --exchange BinanceUSDM
+# S3 8. Auto-catchup all tracked USD-M Perpetual symbols (1m klines + funding rates, skips delisted contracts)
+binance-auto-update-usdm-s3 --bucket my-bucket --dataset all
 ```
 
-### USD-M Futures & Funding Rate Defaults
+### USD-M Perpetual & Funding Rate Defaults
 
 | CLI Command | Default Root / Path | Default `--exchange` | Parquet v3 File Columns (`date` is UTC index) |
 |---|---|---|---|
-| `binance-download-usdm` / `binance-download-usdm-s3` | `usdm_prices_v3.parquet` (S3) | `BinanceUSDM` | `yymm`, `open`, `high`, `low`, `close`, `volume`, `quote_asset_volume`, `number_of_trades`, `taker_buy_base_asset_volume`, `taker_buy_quote_asset_volume` |
-| `binance-download-funding-rate` / `binance-download-funding-rate-s3` | `funding_rates_v3.parquet` (S3) | `BinanceUSDM` | `yymm`, `funding_rate`, `mark_price` |
+| `binance-download-usdm-perp-1m` / `binance-download-usdm-perp-1m-s3` | `usdm_perp_1m_v3.parquet` (S3, `1m`-only) | `BinanceUSDM` | `yymm`, `open`, `high`, `low`, `close`, `volume`, `quote_asset_volume`, `number_of_trades`, `taker_buy_base_asset_volume`, `taker_buy_quote_asset_volume` |
+| `binance-download-usdm-perp-funding` / `binance-download-usdm-perp-funding-s3` | `usdm_perp_funding_v3.parquet` (S3) | `BinanceUSDM` | `yymm`, `funding_rate`, `mark_price` |
 
 ---
 

@@ -1,11 +1,11 @@
 """
-Download Binance USD-M Futures extended klines to local Parquet v3 storage.
+Download Binance USD-M Perpetual extended 1m klines to local Parquet v3 storage.
 
 Usage (installed CLI):
-    binance-download-usdm --symbol BTCUSDT --tframe 1m --path /data/usdm_prices_v3.parquet
+    binance-download-usdm-perp-1m --symbol BTCUSDT --path /data/usdm_perp_1m_v3.parquet
 
 Usage (direct):
-    python -m groai_fi_datastore_shared.Binance.cli.download_usdm_binance --symbol BTCUSDT --path /data/usdm_prices_v3.parquet
+    python -m groai_fi_datastore_shared.Binance.cli.download_usdm_binance --symbol BTCUSDT --path /data/usdm_perp_1m_v3.parquet
 """
 from __future__ import annotations
 
@@ -38,12 +38,17 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         description="Download Binance USD-M Futures extended klines to local Parquet v3."
     )
     parser.add_argument("--symbol", type=str, required=True, help="Futures symbol (e.g. BTCUSDT)")
-    parser.add_argument("--tframe", type=str, default="1m", help="Kline timeframe (default: 1m)")
+    parser.add_argument(
+        "--tframe",
+        type=str,
+        default="1m",
+        help="Kline timeframe (default: 1m; CLI enforces 1m-only — resample downstream)",
+    )
     parser.add_argument(
         "--path",
         type=str,
         required=True,
-        help="Root directory for local Parquet v3 dataset (e.g. /data/usdm_prices_v3.parquet)",
+        help="Root directory for local Parquet v3 dataset (e.g. /data/usdm_perp_1m_v3.parquet)",
     )
     parser.add_argument(
         "--start-date",
@@ -100,6 +105,11 @@ def run_for_symbol(
         raise ValueError(f"chunk_rows must be > 0, got {chunk_rows}")
     if pause < 0:
         raise ValueError(f"pause must be >= 0, got {pause}")
+    if "_1m_" in Path(root_path).name and tframe != "1m":
+        raise ValueError(
+            f"Root '{Path(root_path).name}' is 1m-only (got tframe='{tframe}'). "
+            "Store 1m klines and resample downstream for higher timeframes."
+        )
     interval_to_timedelta(tframe)
     symbol_dir = Path(root_path).expanduser() / f"exchange={exchange}" / f"symbol={symbol}"
     symbol_dir.mkdir(parents=True, exist_ok=True)
@@ -152,8 +162,15 @@ def run_for_symbol(
 
 
 def run(argv: Sequence[str] | None = None) -> None:
-    """Main entry point (registered as `binance-download-usdm` CLI)."""
+    """Main entry point (registered as `binance-download-usdm-perp-1m` CLI)."""
     args = parse_arguments(argv)
+
+    if args.tframe != "1m":
+        print(
+            f"Error: binance-download-usdm-perp-1m enforces 1m-only storage (got --tframe '{args.tframe}'). "
+            "Download 1m data and resample downstream for 15m/1h/4h/1d."
+        )
+        sys.exit(1)
 
     if args.chunk_rows <= 0:
         print(f"Error: --chunk-rows must be > 0, got {args.chunk_rows}.")
@@ -174,6 +191,12 @@ def run(argv: Sequence[str] | None = None) -> None:
             end_date_dt = datetime.strptime(args.end_date, "%Y/%m/%d").replace(tzinfo=timezone.utc)
         except ValueError:
             print(f"Error: Invalid --end-date format '{args.end_date}'. Use YYYY/MM/DD.")
+            sys.exit(1)
+        if ensure_utc(start_date_fallback) >= end_date_dt:
+            print(
+                f"Error: --start-date ({args.start_date}) must be earlier than "
+                f"--end-date ({args.end_date})."
+            )
             sys.exit(1)
 
     try:

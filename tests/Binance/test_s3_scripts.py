@@ -18,6 +18,7 @@ Run integration tests locally:
 """
 import contextlib
 import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from io import StringIO
@@ -513,6 +514,372 @@ class TestSchemaContractUnit(unittest.TestCase):
                           "pandas metadata must mark 'date' as the index column")
         finally:
             os.unlink(tmp_path)
+
+
+class TestS3UtilsDuckDBAndPrefix(unittest.TestCase):
+    """Offline tests for configure_duckdb_s3, get_max_date_s3, and delete_s3_prefix."""
+
+    def test_configure_duckdb_s3_strips_scheme_and_requires_env(self):
+        from groai_fi_datastore_shared.Binance.cli.s3_utils import configure_duckdb_s3
+
+        con = MagicMock()
+        with patch.dict(
+            os.environ,
+            {
+                "S3_ENDPOINT_URL": "https://t3.storageapi.dev/",
+                "S3_ACCESS_KEY_ID": "ak",
+                "S3_SECRET_ACCESS_KEY": "sk",
+            },
+            clear=False,
+        ):
+            ret = configure_duckdb_s3(con)
+
+        self.assertIs(ret, con)
+        self.assertEqual(con.execute.call_count, 2)
+        self.assertEqual(con.execute.call_args_list[0].args[0], "LOAD httpfs;")
+        sql = con.execute.call_args_list[1].args[0]
+        self.assertIn("SET s3_endpoint='t3.storageapi.dev';", sql)
+        self.assertIn("SET s3_access_key_id='ak';", sql)
+        self.assertIn("SET s3_secret_access_key='sk';", sql)
+
+        # Fallback when httpfs is not yet installed + SQL single-quote escaping
+        con.reset_mock()
+        con.execute.side_effect = [RuntimeError("Extension not installed"), None, None]
+        with patch.dict(
+            os.environ,
+            {
+                "S3_ENDPOINT_URL": "http://localhost:9000/",
+                "S3_ACCESS_KEY_ID": "ak2",
+                "S3_SECRET_ACCESS_KEY": "s'k",
+            },
+            clear=False,
+        ):
+            configure_duckdb_s3(con)
+        self.assertEqual(con.execute.call_args_list[0].args[0], "LOAD httpfs;")
+        self.assertEqual(con.execute.call_args_list[1].args[0], "INSTALL httpfs; LOAD httpfs;")
+        sql_fallback = con.execute.call_args_list[2].args[0]
+        self.assertIn("SET s3_endpoint='localhost:9000';", sql_fallback)
+        self.assertIn("SET s3_secret_access_key='s''k';", sql_fallback)
+
+        env_no_endpoint = {k: v for k, v in os.environ.items() if k != "S3_ENDPOINT_URL"}
+        with (
+            patch.dict(os.environ, env_no_endpoint, clear=True),
+            self.assertRaises(KeyError),
+        ):
+            configure_duckdb_s3(MagicMock())
+
+    def test_get_max_date_s3_utc_naive_int_ns_empty_and_errors(self):
+        import duckdb
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from groai_fi_datastore_shared.Binance.cli.s3_utils import get_max_date_s3
+
+        con = duckdb.connect()
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                # 1. UTC timestamp Parquet file
+                utc_dir = os.path.join(tmpdir, "utc")
+                os.makedirs(utc_dir)
+                utc_dates = pd.date_range("2024-01-01 00:00", periods=2, freq="1min", tz="UTC")
+                utc_df = pd.DataFrame({"open": [1.0, 2.0]}, index=pd.Index(utc_dates, name="date"))
+                utc_df.to_parquet(os.path.join(utc_dir, "part.1.parquet"))
+                self.assertEqual(
+                    get_max_date_s3(con, os.path.join(utc_dir, "part.*.parquet")),
+                    datetime(2024, 1, 1, 0, 1, tzinfo=timezone.utc),
+                )
+
+                # 2. Naive timestamp Parquet file
+                naive_dir = os.path.join(tmpdir, "naive")
+                os.makedirs(naive_dir)
+                naive_dates = pd.date_range("2024-01-01", periods=2, freq="1min")
+                naive_df = pd.DataFrame({"open": [1.0, 2.0]}, index=pd.Index(naive_dates, name="date"))
+                naive_df.to_parquet(os.path.join(naive_dir, "part.1.parquet"))
+                self.assertEqual(
+                    get_max_date_s3(con, os.path.join(naive_dir, "part.*.parquet")),
+                    datetime(2024, 1, 1, 0, 1, tzinfo=timezone.utc),
+                )
+
+                # 3. Integer nanosecond date Parquet file
+                int_dir = os.path.join(tmpdir, "int_ns")
+                os.makedirs(int_dir)
+                pq.write_table(
+                    pa.table({"date": pa.array([1704067200_000_000_000], type=pa.int64())}),
+                    os.path.join(int_dir, "part.1.parquet"),
+                )
+                self.assertEqual(
+                    get_max_date_s3(con, os.path.join(int_dir, "part.*.parquet")),
+                    datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc),
+                )
+
+                # 4. Empty 0-row Parquet file with UTC date schema -> None
+                empty_dir = os.path.join(tmpdir, "empty")
+                os.makedirs(empty_dir)
+                pq.write_table(
+                    pa.table({"date": pa.array([], type=pa.timestamp("us", tz="UTC"))}),
+                    os.path.join(empty_dir, "part.1.parquet"),
+                )
+                self.assertIsNone(get_max_date_s3(con, os.path.join(empty_dir, "part.*.parquet")))
+
+                # 5. Missing path glob: raise_on_error=False -> None; True -> raises duckdb.Error
+                missing_glob = os.path.join(tmpdir, "missing", "part.*.parquet")
+                self.assertIsNone(get_max_date_s3(con, missing_glob, raise_on_error=False))
+                with self.assertRaises(duckdb.Error):
+                    get_max_date_s3(con, missing_glob, raise_on_error=True)
+        finally:
+            con.close()
+
+    def test_delete_s3_prefix_paginates_and_deletes(self):
+        from groai_fi_datastore_shared.Binance.cli.s3_utils import delete_s3_prefix
+
+        mock_paginator = MagicMock()
+        mock_paginator.paginate.return_value = [
+            {"Contents": [{"Key": "p/a"}, {"Key": "p/b"}]},
+            {"Contents": [{"Key": "p/c"}]},
+        ]
+        mock_s3 = MagicMock()
+        mock_s3.get_paginator.return_value = mock_paginator
+        mock_s3.delete_objects.return_value = {"Errors": []}
+
+        with patch("groai_fi_datastore_shared.Binance.cli.s3_utils._boto3_client", return_value=mock_s3):
+            deleted = delete_s3_prefix("bkt", "p/")
+
+        self.assertEqual(deleted, 3)
+        mock_s3.delete_objects.assert_called_once()
+        sent_keys = [obj["Key"] for obj in mock_s3.delete_objects.call_args.kwargs["Delete"]["Objects"]]
+        self.assertEqual(sent_keys, ["p/a", "p/b", "p/c"])
+
+        # Empty prefix -> returns 0 and never calls delete_objects
+        mock_s3_empty = MagicMock()
+        mock_paginator_empty = MagicMock()
+        mock_paginator_empty.paginate.return_value = [{"Contents": []}]
+        mock_s3_empty.get_paginator.return_value = mock_paginator_empty
+
+        with patch("groai_fi_datastore_shared.Binance.cli.s3_utils._boto3_client", return_value=mock_s3_empty):
+            deleted_empty = delete_s3_prefix("bkt", "p/")
+
+        self.assertEqual(deleted_empty, 0)
+        mock_s3_empty.delete_objects.assert_not_called()
+
+
+class TestDownloadPriceBinanceS3Unit(unittest.TestCase):
+    """Offline unit tests for download_price_binance_s3 shaping, orchestration, and CLI."""
+
+    def test_shape_df_handles_string_and_naive_datetime_dates(self):
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import (
+            _shape_df,
+        )
+
+        raw_str = pd.DataFrame({
+            "date": ["2024-01-01 00:00:00", "2024-01-01 00:01:00"],
+            "open": [100.0, 101.0],
+            "high": [102.0, 103.0],
+            "low": [99.0, 100.0],
+            "close": [100.5, 101.5],
+            "volume": [10.0, 20.0],
+        })
+        shaped_str = _shape_df(raw_str, symbol="BTCUSDT", exchange="Binance")
+        self.assertEqual(shaped_str.index.name, "date")
+        self.assertIsInstance(shaped_str.index, pd.DatetimeIndex)
+        self.assertEqual(str(shaped_str.index.tz), "UTC")
+        self.assertEqual(list(shaped_str["yymm"]), ["2401", "2401"])
+        self.assertNotIn("exchange", shaped_str.columns)
+        self.assertNotIn("symbol", shaped_str.columns)
+
+        raw_naive = raw_str.copy()
+        raw_naive["date"] = pd.to_datetime(raw_naive["date"])
+        self.assertIsNone(raw_naive["date"].dt.tz)
+        shaped_naive = _shape_df(raw_naive, symbol="BTCUSDT", exchange="Binance")
+        self.assertEqual(shaped_naive.index.name, "date")
+        self.assertEqual(str(shaped_naive.index.tz), "UTC")
+
+    def test_run_for_symbol_cold_start_resume_noop_and_empty(self):
+        from groai_fi_datastore_shared.Binance import schema
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import (
+            run_for_symbol,
+        )
+
+        dates = pd.date_range("2024-01-01", periods=2, freq="1min", tz="UTC")
+        raw_klines = pd.DataFrame({
+            "date": (dates.astype("int64") // 10**6).tolist(),
+            "open": [100.0, 101.0],
+            "high": [102.0, 103.0],
+            "low": [99.0, 100.0],
+            "close": [100.5, 101.5],
+            "volume": [10.0, 20.0],
+        })
+
+        # 1. Cold start (part_count == 0 -> does not open DuckDB)
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.count_parts_s3", return_value=0),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.duckdb.connect") as mock_connect,
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.download_data_from_binance_1minute", return_value=raw_klines),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.write_parquet_to_s3") as mock_write,
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.time.time", return_value=1704067200),
+        ):
+            rows = run_for_symbol(
+                symbol="BTCUSDT",
+                tframe="1m",
+                bucket="bkt",
+                price_root="prices_v3.parquet",
+                start_date_fallback=datetime(2024, 1, 1),
+                exchange="Binance",
+            )
+        self.assertEqual(rows, 2)
+        mock_connect.assert_not_called()
+        mock_write.assert_called_once()
+        written_df, written_path = mock_write.call_args.args
+        self.assertEqual(
+            written_path,
+            "s3://bkt/prices_v3.parquet/exchange=Binance/symbol=BTCUSDT/part.1704067200.parquet",
+        )
+        self.assertEqual(written_df.index.name, "date")
+        self.assertEqual(str(written_df.index.tz), "UTC")
+
+        # 2. Resume from existing_max (part_count > 0, raise_on_error=True, con.close() called)
+        existing_max = datetime(2024, 1, 1, 0, 5, tzinfo=timezone.utc)
+        expected_from = (existing_max + timedelta(minutes=1)).strftime(schema.datetimefmt)
+        mock_con_resume = MagicMock()
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.count_parts_s3", return_value=1),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.duckdb.connect"),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.configure_duckdb_s3", return_value=mock_con_resume),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.get_max_date_s3", return_value=existing_max) as mock_max,
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.download_data_from_binance_1minute", return_value=raw_klines) as mock_dl,
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.write_parquet_to_s3"),
+        ):
+            rows_resumed = run_for_symbol(
+                symbol="BTCUSDT",
+                tframe="1m",
+                bucket="bkt",
+                price_root="prices_v3.parquet",
+                start_date_fallback=datetime(2024, 1, 1),
+                exchange="Binance",
+            )
+        self.assertEqual(rows_resumed, 2)
+        self.assertIs(mock_max.call_args.kwargs.get("raise_on_error"), True)
+        mock_con_resume.close.assert_called_once()
+        self.assertEqual(mock_dl.call_args.kwargs["from_date"], expected_from)
+
+        # 3. Already up to date -> 0 rows, no download or write, con.close() called
+        future_max = datetime.now(tz=timezone.utc) + timedelta(hours=1)
+        mock_con_noop = MagicMock()
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.count_parts_s3", return_value=2),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.duckdb.connect"),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.configure_duckdb_s3", return_value=mock_con_noop),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.get_max_date_s3", return_value=future_max),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.download_data_from_binance_1minute") as mock_dl,
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.write_parquet_to_s3") as mock_write,
+        ):
+            rows_noop = run_for_symbol(
+                symbol="BTCUSDT",
+                tframe="1m",
+                bucket="bkt",
+                price_root="prices_v3.parquet",
+                start_date_fallback=datetime(2024, 1, 1),
+                exchange="Binance",
+            )
+        self.assertEqual(rows_noop, 0)
+        mock_con_noop.close.assert_called_once()
+        mock_dl.assert_not_called()
+        mock_write.assert_not_called()
+
+        # 4. Empty API response -> 0 rows, no write
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.count_parts_s3", return_value=0),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.duckdb.connect") as mock_connect,
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.download_data_from_binance_1minute", return_value=pd.DataFrame()),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.write_parquet_to_s3") as mock_write,
+        ):
+            rows_empty = run_for_symbol(
+                symbol="BTCUSDT",
+                tframe="1m",
+                bucket="bkt",
+                price_root="prices_v3.parquet",
+                start_date_fallback=datetime(2024, 1, 1),
+                exchange="Binance",
+            )
+        self.assertEqual(rows_empty, 0)
+        mock_connect.assert_not_called()
+        mock_write.assert_not_called()
+
+    def test_run_for_symbol_fails_fast_when_parts_exist_and_max_date_fails_or_none(self):
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import (
+            run_for_symbol,
+        )
+
+        # Case A: parts exist and get_max_date_s3 raises -> propagates, closes con, no API call
+        mock_con_err = MagicMock()
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.count_parts_s3", return_value=2),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.duckdb.connect"),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.configure_duckdb_s3", return_value=mock_con_err),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.get_max_date_s3", side_effect=RuntimeError("S3 503")),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.download_data_from_binance_1minute") as mock_dl,
+            self.assertRaisesRegex(RuntimeError, "S3 503"),
+        ):
+            run_for_symbol(
+                symbol="BTCUSDT",
+                tframe="1m",
+                bucket="bkt",
+                price_root="prices_v3.parquet",
+                start_date_fallback=datetime(2024, 1, 1),
+                exchange="Binance",
+            )
+        mock_con_err.close.assert_called_once()
+        mock_dl.assert_not_called()
+
+        # Case B: parts exist and get_max_date_s3 returns None -> refuses cold-start fallback
+        mock_con_none = MagicMock()
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.count_parts_s3", return_value=2),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.duckdb.connect"),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.configure_duckdb_s3", return_value=mock_con_none),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.get_max_date_s3", return_value=None),
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.download_data_from_binance_1minute") as mock_dl,
+            self.assertRaisesRegex(RuntimeError, "refusing cold-start fallback"),
+        ):
+            run_for_symbol(
+                symbol="BTCUSDT",
+                tframe="1m",
+                bucket="bkt",
+                price_root="prices_v3.parquet",
+                start_date_fallback=datetime(2024, 1, 1),
+                exchange="Binance",
+            )
+        mock_con_none.close.assert_called_once()
+        mock_dl.assert_not_called()
+
+    def test_cli_run_exit_codes(self):
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import run
+
+        env_no_bucket = {k: v for k, v in os.environ.items() if k != "S3_BUCKET_NAME"}
+        with (
+            patch.dict(os.environ, env_no_bucket, clear=True),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            run(["--symbol", "BTCUSDT"])
+        self.assertEqual(ctx.exception.code, 1)
+
+        with self.assertRaises(SystemExit) as ctx:
+            run(["--symbol", "BTCUSDT", "--bucket", "bkt", "--start-date", "2024-01-01"])
+        self.assertEqual(ctx.exception.code, 1)
+
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.run_for_symbol", return_value=12) as mock_run,
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            run(["--symbol", "BTCUSDT", "--bucket", "bkt", "--start-date", "2024/01/01"])
+        self.assertEqual(ctx.exception.code, 0)
+        mock_run.assert_called_once()
+
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.run_for_symbol", side_effect=RuntimeError("boom")),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            run(["--symbol", "BTCUSDT", "--bucket", "bkt", "--start-date", "2024/01/01"])
+        self.assertEqual(ctx.exception.code, 1)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

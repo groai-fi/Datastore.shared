@@ -19,12 +19,11 @@ Example output:
       BCHUSDT   last=2026-04-09  parts=23  (pending merge)
       LTCUSDT   last=2026-03-31  parts=1   (merged)
 """
-import sys
 import argparse
+import sys
 from pathlib import Path
 
 import pandas as pd
-
 
 # ── Argument parsing ─────────────────────────────────────────────────────────
 

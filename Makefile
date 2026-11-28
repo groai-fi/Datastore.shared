@@ -1,7 +1,7 @@
 # groai-fi-datastore-shared Makefile
 # Usage: make <target>
 
-.PHONY: help install install-dev build publish clean test lint
+.PHONY: help install install-dev build publish publish-test clean test test-cov test-integration lint format
 
 # ── Meta ─────────────────────────────────────────────────────────────────────
 help:  ## Show this help message
@@ -16,18 +16,21 @@ install-dev:  ## Install package with dev/test extras
 	uv sync --extra dev
 
 # ── Testing ───────────────────────────────────────────────────────────────────
-test:  ## Run tests
-	uv run pytest tests/ -v --tb=short
+test:  ## Run offline unit tests (excludes @pytest.mark.integration)
+	uv run --extra dev pytest tests/ -v --tb=short -m "not integration"
 
-test-cov:  ## Run tests with coverage report
-	uv run pytest tests/ -v --cov=src/groai_fi_datastore_shared --cov-report=term-missing
+test-integration:  ## Run live Binance/S3 integration tests
+	uv run --extra dev pytest tests/ -v --tb=short -m integration
+
+test-cov:  ## Run offline tests with coverage report
+	COVERAGE_CORE=pytrace uv run --extra dev pytest tests/ -v -m "not integration" --cov=src/groai_fi_datastore_shared --cov-report=term-missing
 
 # ── Code quality ─────────────────────────────────────────────────────────────
 lint:  ## Run ruff linter
-	uv run ruff check src/ tests/
+	uv tool run ruff check src/ tests/
 
 format:  ## Format code with ruff
-	uv run ruff format src/ tests/
+	uv tool run ruff format src/ tests/
 
 # ── Build & Publish ───────────────────────────────────────────────────────────
 build:  ## Build wheel and sdist into dist/

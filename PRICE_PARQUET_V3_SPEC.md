@@ -2,7 +2,7 @@
 
 > **Antigravity rule — enforced by AI assistant.**  
 > Before writing any code that reads from or writes to `prices_v3.parquet/`,
-> `usdm_prices_v3.parquet/`, or `funding_rates_v3.parquet/` (local or S3),
+> `usdm_perp_1m_v3.parquet/`, or `usdm_perp_funding_v3.parquet/` (local or S3),
 > check every rule in this document. A violation is a data bug, not a style issue.
 
 ---
@@ -11,9 +11,9 @@
 
 This document is the **authoritative schema contract** for all Parquet v3 datasets written by
 `groai-fi-datastore-shared` (current S3 bucket: `stashed-bento-3z1jiwv2yj7`):
-- `prices_v3.parquet` — Binance Spot OHLCV (`exchange=Binance`)
-- `usdm_prices_v3.parquet` — Binance USD-M Futures extended klines (`exchange=BinanceUSDM`)
-- `funding_rates_v3.parquet` — Binance USD-M Futures funding rates (`exchange=BinanceUSDM`)
+- `prices_v3.parquet` — Binance Spot `1m` OHLCV (`exchange=Binance`)
+- `usdm_perp_1m_v3.parquet` — Binance USD-M Perpetual extended `1m` klines (`exchange=BinanceUSDM`, `1m`-only; resample downstream for `15m`/`1h`/`4h`/`1d` `DS-*` snapshots)
+- `usdm_perp_funding_v3.parquet` — Binance USD-M Perpetual funding rates (`exchange=BinanceUSDM`)
 
 Writers **MUST** conform to every rule below. Violations break downstream services:
 ATR estimator, backtester, DuckDB resampling queries, and `read_data`.
@@ -29,12 +29,12 @@ s3://<bucket>/prices_v3.parquet/               # Spot OHLCV
       part.00000.parquet      ← merged canonical file
       part.<unix_ts>.parquet  ← incremental append (merged periodically)
 
-s3://<bucket>/usdm_prices_v3.parquet/          # USD-M Futures extended klines
+s3://<bucket>/usdm_perp_1m_v3.parquet/          # USD-M Perpetual extended 1m klines
   exchange=BinanceUSDM/
     symbol=BTCUSDT/
       part.<unix_ts_ms>.parquet
 
-s3://<bucket>/funding_rates_v3.parquet/        # USD-M Futures funding rates
+s3://<bucket>/usdm_perp_funding_v3.parquet/     # USD-M Perpetual funding rates
   exchange=BinanceUSDM/
     symbol=BTCUSDT/
       part.<unix_ts_ms>.parquet
@@ -70,7 +70,7 @@ schema violation and doubles storage for those columns.
 | `close`  | `DOUBLE`                                    | —                        | ❌ No  |
 | `volume` | `DOUBLE`                                    | —                        | ❌ No  |
 
-### 2. USD-M Futures Extended Klines (`usdm_prices_v3.parquet`)
+### 2. USD-M Perpetual Extended 1m Klines (`usdm_perp_1m_v3.parquet`)
 
 | Column                         | Parquet Physical Type                       | Logical Type            | Index? |
 |--------------------------------|---------------------------------------------|-------------------------|--------|
@@ -86,7 +86,7 @@ schema violation and doubles storage for those columns.
 | `taker_buy_base_asset_volume`  | `DOUBLE`                                    | —                       | ❌ No  |
 | `taker_buy_quote_asset_volume` | `DOUBLE`                                    | —                       | ❌ No  |
 
-### 3. USD-M Futures Funding Rate (`funding_rates_v3.parquet`)
+### 3. USD-M Perpetual Funding Rate (`usdm_perp_funding_v3.parquet`)
 
 | Column         | Parquet Physical Type                    | Logical Type            | Index? |
 |----------------|------------------------------------------|-------------------------|--------|
@@ -167,10 +167,11 @@ pq.write_table(table, path, filesystem=fs)  # default is no compression
 
 Each `date` value must be unique within a symbol's dataset across all part files.
 
-### Rule 7 — Dataset & exchange isolation (Spot vs. USD-M vs. Funding Rate)
+### Rule 7 — Dataset & exchange isolation (Spot vs. USD-M Perp 1m vs. Funding Rate)
 
-- USD-M Futures klines **MUST** be written under `usdm_prices_v3.parquet` with `exchange=BinanceUSDM` (never mixed into Spot `prices_v3.parquet/exchange=Binance`).
-- USD-M Futures funding rates **MUST** be written under `funding_rates_v3.parquet` with `exchange=BinanceUSDM`.
+- USD-M Perpetual `1m` klines **MUST** be written under `usdm_perp_1m_v3.parquet` with `exchange=BinanceUSDM` (never mixed into Spot `prices_v3.parquet/exchange=Binance`).
+- Roots named `*_1m_*` **MUST** store `1m` candles only; writers and CLIs **MUST** reject non-`1m` kline writes into `usdm_perp_1m_v3.parquet` (resample downstream from `1m` for `15m`/`1h`/`4h`/`1d` `DS-*` snapshots).
+- USD-M Perpetual funding rates **MUST** be written under `usdm_perp_funding_v3.parquet` with `exchange=BinanceUSDM`.
 - Local incremental writes **MUST** use millisecond-unique filenames (`part.<unix_ts_ms>.parquet`) under `FileLock(..., safety_buffer=0)` with atomic `os.replace` so rapid consecutive runs never overwrite earlier parts or leave partial files.
 
 ### Rule 8 — USD-M extended klines types, pagination & catch-up

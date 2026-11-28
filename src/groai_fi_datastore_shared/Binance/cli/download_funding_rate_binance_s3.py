@@ -1,8 +1,8 @@
 """
-Download Binance USD-M Futures funding rate history directly to S3 via DuckDB + PyArrow.
+Download Binance USD-M Perpetual funding rate history directly to S3 via DuckDB + PyArrow.
 
 Usage (installed CLI):
-    binance-download-funding-rate-s3 --symbol BTCUSDT --start-date 2019/09/01
+    binance-download-usdm-perp-funding-s3 --symbol BTCUSDT --start-date 2019/09/01
 
 Usage (direct):
     python -m groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance_s3 --symbol BTCUSDT
@@ -49,8 +49,8 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--funding-root",
         type=str,
-        default="funding_rates_v3.parquet",
-        help="Root prefix inside the bucket (default: funding_rates_v3.parquet)",
+        default="usdm_perp_funding_v3.parquet",
+        help="Root prefix inside the bucket (default: usdm_perp_funding_v3.parquet)",
     )
     parser.add_argument(
         "--start-date",
@@ -165,7 +165,7 @@ def run_for_symbol(
 
 
 def run(argv: Sequence[str] | None = None) -> None:
-    """Main entry point (registered as `binance-download-funding-rate-s3` CLI)."""
+    """Main entry point (registered as `binance-download-usdm-perp-funding-s3` CLI)."""
     args = parse_arguments(argv)
 
     if args.chunk_rows <= 0:
@@ -191,6 +191,12 @@ def run(argv: Sequence[str] | None = None) -> None:
             end_date_dt = datetime.strptime(args.end_date, "%Y/%m/%d").replace(tzinfo=timezone.utc)
         except ValueError:
             print(f"Error: Invalid --end-date format '{args.end_date}'. Use YYYY/MM/DD.")
+            sys.exit(1)
+        if ensure_utc(start_date_fallback) >= end_date_dt:
+            print(
+                f"Error: --start-date ({args.start_date}) must be earlier than "
+                f"--end-date ({args.end_date})."
+            )
             sys.exit(1)
 
     try:

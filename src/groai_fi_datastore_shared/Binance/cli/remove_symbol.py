@@ -21,11 +21,10 @@ Usage (installed CLI):
 Usage (direct):
     python -m groai_fi_datastore_shared.Binance.cli.remove_symbol --symbol SOLUSDT --path /data/...
 """
-import sys
-import shutil
 import argparse
+import shutil
+import sys
 from pathlib import Path
-
 
 # ── Argument parsing ─────────────────────────────────────────────────────────
 

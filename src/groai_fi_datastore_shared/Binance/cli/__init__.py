@@ -12,24 +12,24 @@ Entry points (registered in pyproject.toml):
 S3 entry points:
     binance-download-price-s3 → download_price_binance_s3:run
     binance-merge-parquet-s3  → merge_parquet_prices_s3:run
-    binance-auto-update-s3    → auto_update_prices_s3:main
-    binance-list-symbols-s3   → list_symbols_s3:run
-    binance-remove-symbol-s3  → remove_symbol_s3:run
+    binance-auto-update-s3      → auto_update_prices_s3:main
+    binance-auto-update-usdm-s3 → auto_update_usdm_s3:main
+    binance-list-symbols-s3     → list_symbols_s3:run
+    binance-remove-symbol-s3    → remove_symbol_s3:run
 """
 
 __all__ = [
-    # Local scripts (original)
-    'download_price_binance',
-    'merge_parquet_prices',
     'auto_update_prices',
-    'shared',
-    'list_symbols',
-    'remove_symbol',
-    # S3 scripts
-    's3_utils',
-    'download_price_binance_s3',
-    'merge_parquet_prices_s3',
     'auto_update_prices_s3',
+    'auto_update_usdm_s3',
+    'download_price_binance',
+    'download_price_binance_s3',
+    'list_symbols',
     'list_symbols_s3',
+    'merge_parquet_prices',
+    'merge_parquet_prices_s3',
+    'remove_symbol',
     'remove_symbol_s3',
+    's3_utils',
+    'shared',
 ]

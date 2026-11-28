@@ -1,11 +1,11 @@
 """
-Download Binance USD-M Futures funding rate history to local Parquet v3 storage.
+Download Binance USD-M Perpetual funding rate history to local Parquet v3 storage.
 
 Usage (installed CLI):
-    binance-download-funding-rate --symbol BTCUSDT --path /data/funding_rates_v3.parquet
+    binance-download-usdm-perp-funding --symbol BTCUSDT --path /data/usdm_perp_funding_v3.parquet
 
 Usage (direct):
-    python -m groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance --symbol BTCUSDT --path /data/funding_rates_v3.parquet
+    python -m groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance --symbol BTCUSDT --path /data/usdm_perp_funding_v3.parquet
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--path",
         type=str,
         required=True,
-        help="Root directory for local Parquet v3 dataset (e.g. /data/funding_rates_v3.parquet)",
+        help="Root directory for local Parquet v3 dataset (e.g. /data/usdm_perp_funding_v3.parquet)",
     )
     parser.add_argument(
         "--start-date",
@@ -144,7 +144,7 @@ def run_for_symbol(
 
 
 def run(argv: Sequence[str] | None = None) -> None:
-    """Main entry point (registered as `binance-download-funding-rate` CLI)."""
+    """Main entry point (registered as `binance-download-usdm-perp-funding` CLI)."""
     args = parse_arguments(argv)
 
     if args.chunk_rows <= 0:
@@ -166,6 +166,12 @@ def run(argv: Sequence[str] | None = None) -> None:
             end_date_dt = datetime.strptime(args.end_date, "%Y/%m/%d").replace(tzinfo=timezone.utc)
         except ValueError:
             print(f"Error: Invalid --end-date format '{args.end_date}'. Use YYYY/MM/DD.")
+            sys.exit(1)
+        if ensure_utc(start_date_fallback) >= end_date_dt:
+            print(
+                f"Error: --start-date ({args.start_date}) must be earlier than "
+                f"--end-date ({args.end_date})."
+            )
             sys.exit(1)
 
     try:

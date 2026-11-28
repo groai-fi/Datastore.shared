@@ -47,6 +47,7 @@ import pandas as pd
 
 from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     configure_duckdb_s3,
+    count_parts_s3,
     count_rows_s3,
     delete_s3_keys,
     get_s3_glob,
@@ -55,6 +56,8 @@ from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     write_parquet_to_s3,
 )
 from groai_fi_datastore_shared.Binance.utils import readable_error
+
+_PART_ID_REGEX = r"part\.(\d+)\.parquet$"
 
 # ── Argument parsing ─────────────────────────────────────────────────────────
 
@@ -111,7 +114,12 @@ def _run_merge(
     merged_path = f"{s3_prefix}/part.00000.parquet"
 
     # ── Step 1: Count pre-merge rows ─────────────────────────────────────────
-    pre_count = count_rows_s3(con, s3_glob, distinct_col="date")
+    part_count = count_parts_s3(bucket, price_root, exchange, symbol)
+    if part_count == 0:
+        print(f"  [{symbol}] No parquet files found at {s3_glob}. Skipping merge.")
+        return False
+
+    pre_count = count_rows_s3(con, s3_glob, distinct_col="date", raise_on_error=True)
     if pre_count == 0:
         print(f"  [{symbol}] No parquet data found at {s3_glob}. Skipping merge.")
         return False
@@ -128,12 +136,12 @@ def _run_merge(
     # Read via DuckDB (fast parallel S3 reads, dedup logic).
     # Preserve all non-Hive columns dynamically so Spot, USD-M extended klines,
     # and funding rate datasets retain their full schema while stripping any
-    # legacy exchange/symbol file columns.
-    hive_cols = {"exchange", "symbol"}
+    # legacy exchange/symbol file columns and DuckDB's synthetic filename column.
+    excluded_cols = {"exchange", "symbol", "filename"}
     desc_rows = con.execute(
         f"DESCRIBE SELECT * FROM read_parquet('{s3_glob}', union_by_name=true)"
     ).fetchall()
-    select_cols = [row[0] for row in desc_rows if row[0] not in hive_cols]
+    select_cols = [row[0] for row in desc_rows if row[0] not in excluded_cols]
     if "date" not in select_cols:
         raise RuntimeError(
             f"Cannot merge {symbol}: required 'date' column missing in {s3_glob} (found: {select_cols})"
@@ -142,8 +150,18 @@ def _run_merge(
     merged_df = con.execute(f"""
         SELECT {cols_sql}
         FROM (
-            SELECT *, ROW_NUMBER() OVER (PARTITION BY date ORDER BY date) AS _rn
-            FROM read_parquet('{s3_glob}', union_by_name=true)
+            SELECT
+                *,
+                ROW_NUMBER() OVER (
+                    PARTITION BY date
+                    ORDER BY
+                        COALESCE(
+                            TRY_CAST(regexp_extract(filename, '{_PART_ID_REGEX}', 1) AS BIGINT),
+                            -1
+                        ) DESC,
+                        filename DESC
+                ) AS _rn
+            FROM read_parquet('{s3_glob}', union_by_name=true, filename=true)
         )
         WHERE _rn = 1
         ORDER BY date
@@ -164,7 +182,7 @@ def _run_merge(
     print(f"  [{symbol}] Merged file written")
 
     # ── Step 3: Validate row count ────────────────────────────────────────────
-    post_count = count_rows_s3(con, merged_path)
+    post_count = count_rows_s3(con, merged_path, raise_on_error=True)
     print(f"  [{symbol}] Post-merge row count: {post_count}")
 
     if post_count != pre_count:
@@ -182,6 +200,11 @@ def _run_merge(
 
     if old_keys:
         deleted = delete_s3_keys(bucket, old_keys)
+        if deleted != len(old_keys):
+            raise RuntimeError(
+                f"Merge cleanup incomplete for {symbol}: deleted {deleted}/{len(old_keys)} old part files. "
+                f"part.00000.parquet is intact; inspect {s3_prefix}."
+            )
         print(f"  [{symbol}] Deleted {deleted} old part files ✅")
     else:
         print(f"  [{symbol}] No old parts to delete (was already a single merged file)")

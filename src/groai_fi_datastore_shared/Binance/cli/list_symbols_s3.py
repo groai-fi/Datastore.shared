@@ -23,19 +23,18 @@ Example output:
       SOLUSDT   last=2026-04-08  parts=5
       LTCUSDT   last=2026-03-31  parts=1  (merged)
 """
+import argparse
 import os
 import sys
-import argparse
 
-from groai_fi_datastore_shared.Binance.utils import readable_error
 from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     configure_duckdb_s3,
-    list_s3_symbols,
-    get_s3_glob,
-    get_max_date_s3,
     count_parts_s3,
+    get_max_date_s3,
+    get_s3_glob,
+    list_s3_symbols,
 )
-
+from groai_fi_datastore_shared.Binance.utils import readable_error
 
 # ── Argument parsing ─────────────────────────────────────────────────────────
 

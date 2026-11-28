@@ -70,6 +70,36 @@ def _get_client() -> BinanceAPI:
     return _client
 
 
+def get_active_usdm_symbols(
+    *,
+    client: Any = None,
+    max_retries: int = 5,
+    retry_backoff: float = 1.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    logger: Any = None,
+) -> set[str]:
+    """Return the set of USD-M Futures symbols currently in TRADING status."""
+    api = client if client is not None else _get_client()
+    info = _call_with_retry(
+        api.futures_exchange_info,
+        max_retries=max_retries,
+        retry_backoff=retry_backoff,
+        sleep_fn=sleep_fn,
+        logger=logger,
+        endpoint_name="futures_exchange_info",
+    )
+    if not isinstance(info, dict) or not isinstance(info.get("symbols"), list):
+        raise ValueError(f"Unexpected Binance futures_exchange_info response: {info}")
+    active = {
+        row["symbol"]
+        for row in info["symbols"]
+        if isinstance(row, dict) and row.get("status") == "TRADING" and row.get("symbol")
+    }
+    if not active:
+        raise RuntimeError("Binance futures_exchange_info returned 0 TRADING symbols")
+    return active
+
+
 def _to_utc_millis(value: datetime) -> int:
     """Convert a datetime (naive assumed UTC) to Unix epoch milliseconds."""
     return int(ensure_utc(value).timestamp() * 1000)
@@ -99,6 +129,31 @@ def _is_retryable_error(exc: Exception) -> tuple[bool, float | None]:
     return False, None
 
 
+def _validate_pagination_params(
+    *,
+    limit: int,
+    max_limit: int,
+    pause: float,
+    chunk_rows: int | None,
+    require_chunk_rows: bool,
+    max_retries: int,
+    retry_backoff: float,
+) -> None:
+    if not (1 <= limit <= max_limit):
+        raise ValueError(f"limit must be between 1 and {max_limit}, got {limit}")
+    if pause < 0:
+        raise ValueError(f"pause must be >= 0, got {pause}")
+    if require_chunk_rows:
+        if chunk_rows is None or chunk_rows <= 0:
+            raise ValueError(f"chunk_rows must be > 0, got {chunk_rows}")
+    elif chunk_rows is not None and chunk_rows <= 0:
+        raise ValueError(f"chunk_rows must be > 0, got {chunk_rows}")
+    if max_retries < 0:
+        raise ValueError(f"max_retries must be >= 0, got {max_retries}")
+    if retry_backoff < 0:
+        raise ValueError(f"retry_backoff must be >= 0, got {retry_backoff}")
+
+
 def _call_with_retry(
     fn: Callable[[], Any],
     *,
@@ -110,6 +165,13 @@ def _call_with_retry(
     endpoint_name: str = "",
 ) -> Any:
     """Execute a Binance API call with exponential backoff on rate limits and 5xx/network errors."""
+    if max_retries < 0:
+        raise ValueError(f"max_retries must be >= 0, got {max_retries}")
+    if retry_backoff < 0:
+        raise ValueError(f"retry_backoff must be >= 0, got {retry_backoff}")
+    if max_retry_after < 0:
+        raise ValueError(f"max_retry_after must be >= 0, got {max_retry_after}")
+
     for attempt in range(max_retries + 1):
         try:
             return fn()
@@ -173,8 +235,15 @@ def _paginate_ms_chunks(
     logger: Any = None,
 ) -> Iterator[list]:
     """Paginate a Binance time-bounded endpoint forward, yielding bounded row chunks."""
-    if not (1 <= limit <= max_limit):
-        raise ValueError(f"limit must be between 1 and {max_limit}, got {limit}")
+    _validate_pagination_params(
+        limit=limit,
+        max_limit=max_limit,
+        pause=pause,
+        chunk_rows=chunk_rows,
+        require_chunk_rows=False,
+        max_retries=max_retries,
+        retry_backoff=retry_backoff,
+    )
 
     start_ms = _to_utc_millis(start_dt)
     end_ms = _to_utc_millis(end_dt)
@@ -234,7 +303,7 @@ def _parse_mark_price(val: Any) -> float:
 
 
 def _shape_funding_rate_df(rows: list) -> pd.DataFrame:
-    """Shape raw /fapi/v1/fundingRate dicts into funding_rates_v3 schema."""
+    """Shape raw /fapi/v1/fundingRate dicts into usdm_perp_funding_v3 schema."""
     if not rows:
         empty_index = pd.DatetimeIndex([], tz="UTC", name="date")
         empty_df = pd.DataFrame(index=empty_index)
@@ -279,11 +348,20 @@ def iter_usdm_klines(
 ) -> Iterator[pd.DataFrame]:
     """Stream Binance USD-M Futures klines in bounded DataFrame chunks (UTC)."""
     interval_to_timedelta(interval)
+    _validate_pagination_params(
+        limit=limit,
+        max_limit=1500,
+        pause=pause,
+        chunk_rows=chunk_rows,
+        require_chunk_rows=True,
+        max_retries=max_retries,
+        retry_backoff=retry_backoff,
+    )
     api = client if client is not None else _get_client()
     end_ms = _to_utc_millis(end_dt)
     row_filter = None if include_unclosed else (lambda row: int(row[6]) < end_ms)
 
-    for chunk in _paginate_ms_chunks(
+    chunks = _paginate_ms_chunks(
         fetch_page=lambda cursor: api.futures_klines(
             symbol=symbol,
             interval=interval,
@@ -304,8 +382,8 @@ def iter_usdm_klines(
         retry_backoff=retry_backoff,
         sleep_fn=sleep_fn,
         logger=logger,
-    ):
-        yield _shape_usdm_klines_df(chunk)
+    )
+    return (_shape_usdm_klines_df(chunk) for chunk in chunks)
 
 
 def download_usdm_klines(
@@ -325,6 +403,15 @@ def download_usdm_klines(
 ) -> pd.DataFrame:
     """Download Binance USD-M Futures klines in [start_dt, end_dt] (UTC)."""
     interval_to_timedelta(interval)
+    _validate_pagination_params(
+        limit=limit,
+        max_limit=1500,
+        pause=pause,
+        chunk_rows=None,
+        require_chunk_rows=False,
+        max_retries=max_retries,
+        retry_backoff=retry_backoff,
+    )
     api = client if client is not None else _get_client()
     end_ms = _to_utc_millis(end_dt)
     row_filter = None if include_unclosed else (lambda row: int(row[6]) < end_ms)
@@ -375,10 +462,19 @@ def iter_funding_rate(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> Iterator[pd.DataFrame]:
     """Stream Binance USD-M Futures funding rates in bounded DataFrame chunks (UTC)."""
+    _validate_pagination_params(
+        limit=limit,
+        max_limit=1000,
+        pause=pause,
+        chunk_rows=chunk_rows,
+        require_chunk_rows=True,
+        max_retries=max_retries,
+        retry_backoff=retry_backoff,
+    )
     api = client if client is not None else _get_client()
     end_ms = _to_utc_millis(end_dt)
 
-    for chunk in _paginate_ms_chunks(
+    chunks = _paginate_ms_chunks(
         fetch_page=lambda cursor: api.futures_funding_rate(
             symbol=symbol,
             startTime=cursor,
@@ -397,8 +493,8 @@ def iter_funding_rate(
         retry_backoff=retry_backoff,
         sleep_fn=sleep_fn,
         logger=logger,
-    ):
-        yield _shape_funding_rate_df(chunk)
+    )
+    return (_shape_funding_rate_df(chunk) for chunk in chunks)
 
 
 def download_funding_rate(
@@ -415,6 +511,15 @@ def download_funding_rate(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> pd.DataFrame:
     """Download Binance USD-M Futures funding rate history in [start_dt, end_dt] (UTC)."""
+    _validate_pagination_params(
+        limit=limit,
+        max_limit=1000,
+        pause=pause,
+        chunk_rows=None,
+        require_chunk_rows=False,
+        max_retries=max_retries,
+        retry_backoff=retry_backoff,
+    )
     api = client if client is not None else _get_client()
     end_ms = _to_utc_millis(end_dt)
 

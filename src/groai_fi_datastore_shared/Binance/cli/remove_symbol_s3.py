@@ -23,16 +23,15 @@ Usage (direct):
 Required env vars:
     S3_ENDPOINT_URL, S3_BUCKET_NAME, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY
 """
+import argparse
 import os
 import sys
-import argparse
 
-from groai_fi_datastore_shared.Binance.utils import readable_error
 from groai_fi_datastore_shared.Binance.cli.s3_utils import (
-    delete_s3_keys,
     _boto3_client,
+    delete_s3_keys,
 )
-
+from groai_fi_datastore_shared.Binance.utils import readable_error
 
 # ── Argument parsing ─────────────────────────────────────────────────────────
 

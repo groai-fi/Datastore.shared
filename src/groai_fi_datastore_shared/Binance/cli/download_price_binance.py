@@ -7,16 +7,17 @@ Usage (installed CLI):
 Usage (direct):
     python -m groai_fi_datastore_shared.Binance.cli.download_price_binance --symbol BTCUSDT ...
 """
-import sys
 import argparse
+import sys
 from datetime import datetime as dt
 
 # Import from installed package
 from groai_fi_datastore_shared.Binance import BinanceMarketDataDownloader
+from groai_fi_datastore_shared.Binance.cli.shared import validate_spot_only_target
 from groai_fi_datastore_shared.Binance.utils import readable_error
 
 
-def parse_arguments():
+def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description='Download Binance price data')
 
     parser.add_argument('--exchange', type=str, required=False,
@@ -37,7 +38,7 @@ def parse_arguments():
     parser.add_argument('--remove_old', action='store_true',
                         help='remove old data (flag)')
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def run_binance(cmd_args: dict):
@@ -56,9 +57,16 @@ def run_binance(cmd_args: dict):
     )
 
 
-def run():
+def run(argv=None):
     """Main entry point (registered as `binance-download-price` CLI)"""
-    cmd_args = vars(parse_arguments())
+    cmd_args = vars(parse_arguments(argv))
+    try:
+        validate_spot_only_target(
+            cmd_args['exchange'], cmd_args['path'], "binance-download-price"
+        )
+    except ValueError as e:
+        print(f"Error: {e}")
+        sys.exit(1)
     # easy read
     # cmd_args = {
     #     "exchange": "Binance",

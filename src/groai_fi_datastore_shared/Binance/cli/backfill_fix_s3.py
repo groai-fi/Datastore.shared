@@ -43,24 +43,23 @@ Required env vars
 -----------------
     S3_ENDPOINT_URL, S3_BUCKET_NAME, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY
 """
+import argparse
 import os
 import sys
-import argparse
 
 import duckdb
 import pandas as pd
 
-from groai_fi_datastore_shared.Binance.utils import readable_error
 from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     configure_duckdb_s3,
-    get_s3_prefix,
-    get_s3_glob,
     count_rows_s3,
-    list_part_keys,
     delete_s3_keys,
+    get_s3_glob,
+    get_s3_prefix,
+    list_part_keys,
     write_parquet_to_s3,
 )
-
+from groai_fi_datastore_shared.Binance.utils import readable_error
 
 # ── Default symbols (per PRICE_PARQUET_V3_SPEC.md backfill scope) ────────────
 
