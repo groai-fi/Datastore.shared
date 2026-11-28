@@ -66,8 +66,8 @@ class BacktestOrder(BaseBacktestOrder):
 
         user_id = self.trade_args.get("user_id")
         bot_id = self.trade_args.get("bot_id")
-        assert (user_id is not None, "BacktestOrder.user_id cannot be None")
-        assert (bot_id is not None, "BacktestOrder.bot_id cannot be None")
+        assert user_id is not None, "BacktestOrder.user_id cannot be None"
+        assert bot_id is not None, "BacktestOrder.bot_id cannot be None"
         self.user_bot_id = f"{user_id}.{bot_id}"
 
     def hold(self, idx: int, dt_idx: dt.datetime, price: Decimal,
