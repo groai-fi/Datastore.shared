@@ -275,6 +275,7 @@ print("✅ Schema complies with price_parquet_v3 spec")
 | `remove_date_range_for_symbol(...)`, `run(...)` | `cli/remove_symbol_s3.py` | Guarded S3 whole-symbol removal, validated UTC date-range rewrite (`--start-date`/`--end-date`), and `--dry-run` preview |
 | `main(...)`, `parse_arguments(...)` | `cli/auto_update_usdm_s3.py` | S3 USD-M Perpetual `1m` kline & funding rate auto-updater with root-collision guard & compaction |
 | `_shape_df(df, symbol, exchange)` | `cli/download_price_binance_s3.py` | Shapes raw Spot klines to spec |
+| `resample_usdm`, `detect_missing_bar_gaps`, `export_kf3d_csv`, `build_resample_sql`, `run` | `cli/usdm_resample.py` | DuckDB USD-M `1m` + summed-funding resampler (`15m`/`1h`/`4h`/`1d`, local & S3, `close_ts_ms`, gap detection) |
 | `download_usdm_binance[_s3].py`, `download_funding_rate_binance[_s3].py` | `cli/` | Local & S3 CLIs for USD-M extended `1m` klines & funding rates |
 
 ---

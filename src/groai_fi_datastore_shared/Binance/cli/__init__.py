@@ -12,6 +12,7 @@ Local entry points (registered in pyproject.toml):
     binance-remove-symbol             → remove_symbol:run
     binance-download-usdm-perp-1m     → download_usdm_binance:run
     binance-download-usdm-perp-funding → download_funding_rate_binance:run
+    binance-resample-usdm             → usdm_resample:run
 
 S3 entry points (registered in pyproject.toml):
     binance-download-price-s3            → download_price_binance_s3:run
@@ -45,4 +46,5 @@ __all__ = [
     "remove_symbol_s3",
     "s3_utils",
     "shared",
+    "usdm_resample",
 ]

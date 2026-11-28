@@ -16,7 +16,7 @@ Shared datastore utilities for **GroAI.fi** — Binance market data downloading,
 - **File Locking** — Safe concurrent writes via `.write.lock` file with stale-lock detection (Local filesystem only)
 - **Order Execution** — `BinanceOrder`, `BinanceClient` with spot and margin support
 - **Backtesting** — `BacktestOrder`, `BacktestOrderData` for strategy simulation
-- **CLI Suite** — 16 distinct CLI commands enabling both isolated local-filesystem and cloud-native S3 workflows
+- **CLI Suite** — 17 distinct CLI commands enabling both isolated local-filesystem and cloud-native S3 workflows
 
 ---
 
@@ -74,6 +74,8 @@ binance-remove-symbol --symbol BTCUSDT --path /path/to/prices_v3.parquet --yes
 binance-download-usdm-perp-1m --symbol BTCUSDT --path /path/to/usdm_perp_1m_v3.parquet --start-date 2020/01/01 --pause 0.15 --chunk-rows 100000
 # 7. Download USD-M Perpetual funding rates (Parquet v3, exchange=BinanceUSDM)
 binance-download-usdm-perp-funding --symbol BTCUSDT --path /path/to/usdm_perp_funding_v3.parquet --start-date 2019/09/01 --pause 0.1 --chunk-rows 100000
+# 8. Resample USD-M Perpetual 1m klines + summed funding into 15m/1h/4h/1d bars (local or S3 via --bucket)
+binance-resample-usdm --symbol BTCUSDT --timeframe 1h --start-utc 2025-01-01T00:00:00Z --end-utc 2026-11-28T00:00:00Z --kline-root /path/to/usdm_perp_1m_v3.parquet --funding-root /path/to/usdm_perp_funding_v3.parquet --output-csv candles_1h_BTC.csv
 ```
 
 ### S3 Storage Commands (Native)

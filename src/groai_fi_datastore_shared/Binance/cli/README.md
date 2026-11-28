@@ -28,7 +28,7 @@ Auto-Updaters & Maintenance:
 
 ## Registered CLI Commands (`pyproject.toml`)
 
-### Local Commands (7)
+### Local / Dual-Mode Commands (8)
 
 | Command | Module & Entrypoint | Purpose |
 |---|---|---|
@@ -39,6 +39,7 @@ Auto-Updaters & Maintenance:
 | `binance-remove-symbol` | `remove_symbol:run` | Remove a symbol's local Parquet directory |
 | `binance-download-usdm-perp-1m` | `download_usdm_binance:run` | Download USD-M Perpetual `1m` extended klines locally (`1m`-only) |
 | `binance-download-usdm-perp-funding` | `download_funding_rate_binance:run` | Download USD-M Perpetual funding rates locally |
+| `binance-resample-usdm` | `usdm_resample:run` | DuckDB resampler for USD-M `1m` klines + summed funding (`15m`/`1h`/`4h`/`1d`, local or S3 via `--bucket`) |
 
 ### S3 Commands (9)
 
@@ -105,6 +106,9 @@ binance-merge-parquet-s3 --price-root usdm_perp_1m_v3.parquet --exchange Binance
 
 # S3 date-range preview/removal (non-destructive --dry-run, or --yes to apply)
 binance-remove-symbol-s3 --symbol BTCUSDT --bucket my-bucket --start-date 2026/01/01 --end-date 2026/01/02 --dry-run
+
+# USD-M 1m + summed-funding resampling (local or S3 via --bucket)
+binance-resample-usdm --symbol BTCUSDT --timeframe 1h --start-utc 2025-01-01T00:00:00Z --end-utc 2026-11-28T00:00:00Z --bucket my-bucket --output-csv candles_1h_BTC.csv
 ```
 
 ---

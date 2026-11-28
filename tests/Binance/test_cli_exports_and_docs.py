@@ -67,9 +67,10 @@ def test_pyproject_fallback_parser_matches_expected_structure() -> None:
     assert project["version"] == "0.3.1"
     scripts = project["scripts"]
     assert isinstance(scripts, dict)
-    assert len(scripts) == 16
+    assert len(scripts) == 17
     assert scripts["binance-download-price"] == "groai_fi_datastore_shared.Binance.cli.download_price_binance:run"
     assert scripts["binance-auto-update-usdm-s3"] == "groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3:main"
+    assert scripts["binance-resample-usdm"] == "groai_fi_datastore_shared.Binance.cli.usdm_resample:run"
 
 
 def test_cli_all_exports_all_modules_sorted() -> None:
@@ -78,7 +79,7 @@ def test_cli_all_exports_all_modules_sorted() -> None:
     expected_modules = sorted(
         p.stem for p in CLI_DIR.glob("*.py") if not p.name.startswith("__")
     )
-    assert len(expected_modules) == 19
+    assert len(expected_modules) == 20
     assert cli.__all__ == expected_modules
     assert cli.__all__ == sorted(cli.__all__)
 
@@ -94,7 +95,7 @@ def test_cli_star_import_and_entrypoints_resolve() -> None:
         assert isinstance(namespace[module_name], types.ModuleType)
 
     scripts = _get_registered_scripts()
-    assert len(scripts) == 16
+    assert len(scripts) == 17
     for command, target in scripts.items():
         mod_path, attr_name = target.split(":", 1)
         mod = importlib.import_module(mod_path)
@@ -271,6 +272,7 @@ def test_price_parquet_v3_spec_code_references_exist() -> None:
         "cli/auto_update_usdm_s3.py": "groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3",
         "cli/download_price_binance_s3.py": "groai_fi_datastore_shared.Binance.cli.download_price_binance_s3",
         "cli/remove_symbol_s3.py": "groai_fi_datastore_shared.Binance.cli.remove_symbol_s3",
+        "cli/usdm_resample.py": "groai_fi_datastore_shared.Binance.cli.usdm_resample",
     }
 
     parsed_rows: dict[str, list[str]] = {}
@@ -342,6 +344,13 @@ def test_price_parquet_v3_spec_code_references_exist() -> None:
         ),
         "cli/backfill_fix_s3.py": ("run_for_symbol",),
         "cli/remove_symbol_s3.py": ("remove_date_range_for_symbol", "run"),
+        "cli/usdm_resample.py": (
+            "resample_usdm",
+            "detect_missing_bar_gaps",
+            "export_kf3d_csv",
+            "build_resample_sql",
+            "run",
+        ),
     }
     for file_ref, req_syms in expected_key_symbols.items():
         mod = importlib.import_module(file_to_module[file_ref])

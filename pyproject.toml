@@ -60,6 +60,7 @@ binance-download-usdm-perp-1m-s3      = "groai_fi_datastore_shared.Binance.cli.d
 binance-download-usdm-perp-funding    = "groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance:run"
 binance-download-usdm-perp-funding-s3 = "groai_fi_datastore_shared.Binance.cli.download_funding_rate_binance_s3:run"
 binance-auto-update-usdm-s3           = "groai_fi_datastore_shared.Binance.cli.auto_update_usdm_s3:main"
+binance-resample-usdm                 = "groai_fi_datastore_shared.Binance.cli.usdm_resample:run"
 
 [project.urls]
 Homepage   = "https://github.com/groai-fi/datastore.shared"
