@@ -43,6 +43,8 @@ Required env vars
 -----------------
     S3_ENDPOINT_URL, S3_BUCKET_NAME, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY
 """
+from __future__ import annotations
+
 import argparse
 import os
 import sys
@@ -51,6 +53,7 @@ import duckdb
 import pandas as pd
 
 from groai_fi_datastore_shared.Binance.cli.s3_utils import (
+    _sql_quote,
     configure_duckdb_s3,
     count_rows_s3,
     delete_s3_keys,
@@ -59,6 +62,7 @@ from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     list_part_keys,
     write_parquet_to_s3,
 )
+from groai_fi_datastore_shared.Binance.cli.shared import validate_spot_only_target
 from groai_fi_datastore_shared.Binance.utils import readable_error
 
 # ── Default symbols (per PRICE_PARQUET_V3_SPEC.md backfill scope) ────────────
@@ -70,7 +74,7 @@ DEFAULT_PRICE_ROOT = "prices_v3.parquet"
 
 # ── Argument parsing ─────────────────────────────────────────────────────────
 
-def parse_arguments():
+def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(
         description=(
             "One-shot backfill: rewrite existing S3 Parquet files to comply with "
@@ -103,7 +107,7 @@ def parse_arguments():
         "--no-delete", action="store_true",
         help="Write the new part.00000.parquet but skip deleting old parts (debug mode)."
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 # ── Per-symbol backfill ──────────────────────────────────────────────────────
@@ -123,6 +127,7 @@ def run_for_symbol(
     Returns True on success, False if there was no data to process.
     Raises RuntimeError if post-write validation fails.
     """
+    validate_spot_only_target(exchange, price_root, "binance-backfill-fix-s3")
     s3_prefix   = get_s3_prefix(bucket, price_root, exchange, symbol)
     s3_glob     = get_s3_glob(bucket, price_root, exchange, symbol)
     merged_path = f"{s3_prefix}/part.00000.parquet"
@@ -130,7 +135,7 @@ def run_for_symbol(
     # ── Step 1: Count unique dates (dedup-aware pre-count) ────────────────────
     try:
         pre_dedup_count = con.execute(
-            f"SELECT COUNT(DISTINCT date) FROM read_parquet('{s3_glob}')"
+            f"SELECT COUNT(DISTINCT date) FROM read_parquet({_sql_quote(s3_glob)})"
         ).fetchone()[0]
     except Exception as e:
         print(f"  [{symbol}] No data found or read error: {e}. Skipping.")
@@ -157,7 +162,7 @@ def run_for_symbol(
         FROM (
             SELECT *,
                 ROW_NUMBER() OVER (PARTITION BY date ORDER BY date) AS _rn
-            FROM read_parquet('{s3_glob}')
+            FROM read_parquet({_sql_quote(s3_glob)})
         )
         WHERE _rn = 1
         ORDER BY date
@@ -205,9 +210,14 @@ def run_for_symbol(
 
 # ── CLI entry point ──────────────────────────────────────────────────────────
 
-def run():
+def run(argv=None):
     """Main entry point registered as ``binance-backfill-fix-s3``."""
-    args = parse_arguments()
+    args = parse_arguments(argv)
+    try:
+        validate_spot_only_target(args.exchange, args.price_root, "binance-backfill-fix-s3")
+    except ValueError as e:
+        print(f"Error: {e}")
+        sys.exit(1)
 
     if not args.bucket:
         print("Error: S3 bucket not specified. Set --bucket or $S3_BUCKET_NAME.")

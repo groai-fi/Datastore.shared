@@ -16,12 +16,15 @@ No marker        → runs in every CI job; uses unittest.mock to avoid boto3/duc
 Run integration tests locally:
     pytest -m integration tests/Binance/test_s3_scripts.py
 """
+from __future__ import annotations
+
 import contextlib
 import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from io import StringIO
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -661,6 +664,74 @@ class TestS3UtilsDuckDBAndPrefix(unittest.TestCase):
         self.assertEqual(deleted_empty, 0)
         mock_s3_empty.delete_objects.assert_not_called()
 
+    def test_get_max_date_s3_single_quote_in_path(self):
+        import duckdb
+
+        from groai_fi_datastore_shared.Binance.cli.s3_utils import get_max_date_s3
+
+        con = duckdb.connect()
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                quoted_dir = os.path.join(tmpdir, "groai_o'brien")
+                os.makedirs(quoted_dir)
+                utc_dates = pd.date_range("2024-01-01 00:00", periods=2, freq="1min", tz="UTC")
+                df = pd.DataFrame({"open": [1.0, 2.0]}, index=pd.Index(utc_dates, name="date"))
+                df.to_parquet(os.path.join(quoted_dir, "part.1.parquet"))
+
+                glob = os.path.join(quoted_dir, "part.*.parquet")
+                self.assertEqual(
+                    get_max_date_s3(con, glob, raise_on_error=True),
+                    datetime(2024, 1, 1, 0, 1, tzinfo=timezone.utc),
+                )
+        finally:
+            con.close()
+
+    def test_count_rows_s3_single_quote_path_and_quoted_distinct_col(self):
+        import duckdb
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from groai_fi_datastore_shared.Binance.cli.s3_utils import count_rows_s3
+
+        con = duckdb.connect()
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                # 1. Normal path with double-quote in distinct_col name
+                plain_dir = os.path.join(tmpdir, "plain")
+                os.makedirs(plain_dir)
+                utc_dates = pd.date_range("2024-01-01 00:00", periods=2, freq="1min", tz="UTC")
+                table = pa.table(
+                    {
+                        "date": pa.array(utc_dates, type=pa.timestamp("us", tz="UTC")),
+                        'weird"col': pa.array(["same", "same"], type=pa.string()),
+                    }
+                )
+                pq.write_table(table, os.path.join(plain_dir, "part.1.parquet"))
+                plain_glob = os.path.join(plain_dir, "part.*.parquet")
+                self.assertEqual(count_rows_s3(con, plain_glob, raise_on_error=True), 2)
+                self.assertEqual(
+                    count_rows_s3(con, plain_glob, distinct_col='weird"col', raise_on_error=True),
+                    1,
+                )
+
+                # 2. Single-quote in path + double-quote in distinct_col
+                quoted_dir = os.path.join(tmpdir, "groai_o'brien")
+                os.makedirs(quoted_dir)
+                pq.write_table(table, os.path.join(quoted_dir, "part.1.parquet"))
+                quoted_glob = os.path.join(quoted_dir, "part.*.parquet")
+
+                self.assertEqual(count_rows_s3(con, quoted_glob, raise_on_error=True), 2)
+                self.assertEqual(
+                    count_rows_s3(con, quoted_glob, distinct_col="date", raise_on_error=True),
+                    2,
+                )
+                self.assertEqual(
+                    count_rows_s3(con, quoted_glob, distinct_col='weird"col', raise_on_error=True),
+                    1,
+                )
+        finally:
+            con.close()
+
 
 class TestDownloadPriceBinanceS3Unit(unittest.TestCase):
     """Offline unit tests for download_price_binance_s3 shaping, orchestration, and CLI."""
@@ -880,6 +951,278 @@ class TestDownloadPriceBinanceS3Unit(unittest.TestCase):
         ):
             run(["--symbol", "BTCUSDT", "--bucket", "bkt", "--start-date", "2024/01/01"])
         self.assertEqual(ctx.exception.code, 1)
+
+
+class TestBackfillFixS3Unit(unittest.TestCase):
+    """Offline unit tests for backfill_fix_s3 Spot-only guard and DuckDB SQL quoting."""
+
+    _NON_SPOT_ROOTS = (
+        "usdm_perp_1m_v3.parquet",
+        "usdm_perp_funding_v3.parquet",
+        "usdm_prices_v3.parquet",
+        "funding_rates_v3.parquet",
+    )
+
+    def test_run_for_symbol_rejects_non_spot_targets(self):
+        from groai_fi_datastore_shared.Binance.cli.backfill_fix_s3 import run_for_symbol
+
+        invalid_targets = [
+            ("BinanceUSDM", "prices_v3.parquet"),
+            ("binanceusdm", "prices_v3.parquet"),
+            *(( "Binance", root) for root in self._NON_SPOT_ROOTS),
+        ]
+        for exchange, price_root in invalid_targets:
+            mock_con = MagicMock()
+            with (
+                self.subTest(exchange=exchange, price_root=price_root),
+                self.assertRaisesRegex(ValueError, "Spot-only"),
+            ):
+                run_for_symbol(
+                    symbol="BTCUSDT",
+                    bucket="bkt",
+                    price_root=price_root,
+                    exchange=exchange,
+                    con=mock_con,
+                )
+            mock_con.execute.assert_not_called()
+
+    def test_cli_run_rejects_non_spot_targets_before_duckdb_and_bucket_check(self):
+        from groai_fi_datastore_shared.Binance.cli.backfill_fix_s3 import run
+
+        env_no_bucket = {k: v for k, v in os.environ.items() if k != "S3_BUCKET_NAME"}
+        cases = [
+            # Without --bucket or S3_BUCKET_NAME: Spot-only guard must fire BEFORE bucket check
+            ["binance-backfill-fix-s3", "--exchange", "BinanceUSDM"],
+            ["binance-backfill-fix-s3", "--exchange", "binanceusdm", "--bucket", "bkt"],
+            *[
+                ["binance-backfill-fix-s3", "--bucket", "bkt", "--exchange", "Binance", "--price-root", root]
+                for root in self._NON_SPOT_ROOTS
+            ],
+        ]
+        for argv in cases:
+            captured = StringIO()
+            with (
+                self.subTest(argv=argv),
+                patch.dict(os.environ, env_no_bucket, clear=True),
+                patch("sys.argv", argv),
+                patch("sys.stdout", captured),
+                patch("groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.duckdb.connect") as mock_connect,
+                patch("groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.configure_duckdb_s3") as mock_cfg,
+                patch("groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.run_for_symbol") as mock_run_sym,
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                run()
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn("Spot-only", captured.getvalue())
+            mock_connect.assert_not_called()
+            mock_cfg.assert_not_called()
+            mock_run_sym.assert_not_called()
+
+        # Also verify direct argv invocation works without patching sys.argv
+        captured_direct = StringIO()
+        with (
+            patch.dict(os.environ, env_no_bucket, clear=True),
+            patch("sys.stdout", captured_direct),
+            patch("groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.duckdb.connect") as mock_connect,
+            patch("groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.configure_duckdb_s3") as mock_cfg,
+            patch("groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.run_for_symbol") as mock_run_sym,
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            run(["--exchange", "BinanceUSDM"])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("Spot-only", captured_direct.getvalue())
+        mock_connect.assert_not_called()
+        mock_cfg.assert_not_called()
+        mock_run_sym.assert_not_called()
+
+    def test_run_for_symbol_handles_single_quote_in_s3_glob(self):
+        import duckdb
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from groai_fi_datastore_shared.Binance.cli.backfill_fix_s3 import run_for_symbol
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            write_parquet_v3_local,
+        )
+
+        con = duckdb.connect()
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                quoted_dir = os.path.join(tmpdir, "groai_o'brien")
+                os.makedirs(quoted_dir)
+                part1_path = os.path.join(quoted_dir, "part.1.parquet")
+                merged_path = os.path.join(quoted_dir, "part.00000.parquet")
+
+                dates = pd.to_datetime(
+                    ["2024-01-01 00:00:00", "2024-01-01 00:00:00"], utc=True
+                )
+                legacy_df = pd.DataFrame(
+                    {
+                        "date": dates,
+                        "yymm": ["2401", "2401"],
+                        "open": [100.0, 100.0],
+                        "high": [101.0, 101.0],
+                        "low": [99.0, 99.0],
+                        "close": [100.5, 100.5],
+                        "volume": [10.0, 10.0],
+                        "exchange": ["Binance", "Binance"],
+                        "symbol": ["BTCUSDT", "BTCUSDT"],
+                    }
+                )
+                pq.write_table(pa.Table.from_pandas(legacy_df, preserve_index=False), part1_path)
+
+                def fake_delete(_bucket, keys):
+                    for k in keys:
+                        Path(k).unlink()
+                    return len(keys)
+
+                with (
+                    patch(
+                        "groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.get_s3_prefix",
+                        return_value=quoted_dir,
+                    ),
+                    patch(
+                        "groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.get_s3_glob",
+                        return_value=os.path.join(quoted_dir, "part.*.parquet"),
+                    ),
+                    patch(
+                        "groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.write_parquet_to_s3",
+                        side_effect=lambda df, p: write_parquet_v3_local(df, Path(p)),
+                    ),
+                    patch(
+                        "groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.list_part_keys",
+                        return_value=[part1_path],
+                    ),
+                    patch(
+                        "groai_fi_datastore_shared.Binance.cli.backfill_fix_s3.delete_s3_keys",
+                        side_effect=fake_delete,
+                    ),
+                ):
+                    ok = run_for_symbol(
+                        symbol="BTCUSDT",
+                        bucket="bkt",
+                        price_root="prices_v3.parquet",
+                        exchange="Binance",
+                        con=con,
+                    )
+
+                self.assertTrue(ok)
+                self.assertTrue(os.path.exists(merged_path))
+                schema = pq.read_schema(merged_path)
+                field_names = [f.name for f in schema]
+                self.assertNotIn("exchange", field_names)
+                self.assertNotIn("symbol", field_names)
+                self.assertIn("date", schema.pandas_metadata.get("index_columns", []))
+                self.assertEqual(pq.read_table(merged_path).num_rows, 1)
+        finally:
+            con.close()
+
+
+class TestMergeParquetS3QuotingUnit(unittest.TestCase):
+    """Offline unit tests for merge_parquet_prices_s3 SQL quoting and docstrings."""
+
+    def test_merge_handles_single_quote_path_and_double_quoted_column_name(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import (
+            run_for_symbol,
+        )
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            write_parquet_v3_local,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            quoted_dir = os.path.join(tmpdir, "groai_o'brien")
+            os.makedirs(quoted_dir)
+            part1_path = os.path.join(quoted_dir, "part.1.parquet")
+            part2_path = os.path.join(quoted_dir, "part.2.parquet")
+            merged_path = os.path.join(quoted_dir, "part.00000.parquet")
+
+            dates1 = pd.date_range("2024-01-01 00:00", periods=1, freq="1min", tz="UTC")
+            dates2 = pd.date_range("2024-01-01 00:01", periods=1, freq="1min", tz="UTC")
+            t1 = pa.table(
+                {
+                    "date": pa.array(dates1, type=pa.timestamp("us", tz="UTC")),
+                    "yymm": pa.array(["2401"], type=pa.string()),
+                    "close": pa.array([100.0], type=pa.float64()),
+                    'weird"col': pa.array(["first"], type=pa.string()),
+                }
+            )
+            t2 = pa.table(
+                {
+                    "date": pa.array(dates2, type=pa.timestamp("us", tz="UTC")),
+                    "yymm": pa.array(["2401"], type=pa.string()),
+                    "close": pa.array([101.0], type=pa.float64()),
+                    'weird"col': pa.array(["second"], type=pa.string()),
+                }
+            )
+            pq.write_table(t1, part1_path)
+            pq.write_table(t2, part2_path)
+
+            def fake_list_part_keys(_bkt, _pr, _ex, _sym, exclude=None):
+                return [
+                    str(p)
+                    for p in sorted(Path(quoted_dir).glob("part.*.parquet"))
+                    if p.name != exclude
+                ]
+
+            def fake_delete(_bkt, keys):
+                for k in keys:
+                    Path(k).unlink()
+                return len(keys)
+
+            with (
+                patch(
+                    "groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3",
+                    side_effect=lambda con: con,
+                ),
+                patch(
+                    "groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3",
+                    side_effect=lambda *_args: len(list(Path(quoted_dir).glob("part.*.parquet"))),
+                ),
+                patch(
+                    "groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_prefix",
+                    return_value=quoted_dir,
+                ),
+                patch(
+                    "groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob",
+                    return_value=os.path.join(quoted_dir, "part.*.parquet"),
+                ),
+                patch(
+                    "groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys",
+                    side_effect=fake_list_part_keys,
+                ),
+                patch(
+                    "groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.delete_s3_keys",
+                    side_effect=fake_delete,
+                ),
+                patch(
+                    "groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.write_parquet_to_s3",
+                    side_effect=lambda df, p: write_parquet_v3_local(df, Path(p)),
+                ),
+            ):
+                ok = run_for_symbol(
+                    symbol="BTCUSDT",
+                    bucket="bkt",
+                    price_root="usdm_perp_1m_v3.parquet",
+                    exchange="BinanceUSDM",
+                )
+
+            self.assertTrue(ok)
+            self.assertTrue(os.path.exists(merged_path))
+            merged_df = pq.read_table(merged_path).to_pandas()
+            self.assertEqual(len(merged_df), 2)
+            self.assertIn('weird"col', merged_df.columns)
+            self.assertEqual(list(merged_df['weird"col']), ["first", "second"])
+
+    def test_docstring_does_not_claim_duckdb_copy(self):
+        from groai_fi_datastore_shared.Binance.cli import merge_parquet_prices_s3
+
+        doc = merge_parquet_prices_s3.__doc__ or ""
+        self.assertNotIn("DuckDB COPY", doc)
+        self.assertNotIn("COPY to write", doc)
+        self.assertIn("write_parquet_to_s3", doc)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -24,6 +24,11 @@ def _sql_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _sql_ident(value: str) -> str:
+    """Return a double-quoted SQL identifier with embedded quotes escaped."""
+    return '"' + value.replace('"', '""') + '"'
+
+
 def configure_duckdb_s3(con: Any) -> Any:
     """
     Load the httpfs extension and configure S3-compatible credentials.
@@ -93,7 +98,7 @@ def get_max_date_s3(
     """
     try:
         row = con.execute(
-            f"SELECT MAX(date) FROM read_parquet('{s3_glob}', union_by_name=true)"
+            f"SELECT MAX(date) FROM read_parquet({_sql_quote(s3_glob)}, union_by_name=true)"
         ).fetchone()
         val = row[0] if row else None
         if val is None:
@@ -120,10 +125,10 @@ def count_rows_s3(
     Used for merge validation.
     When raise_on_error=True, re-raises query/S3 errors instead of returning 0.
     """
-    agg_expr = f'COUNT(DISTINCT "{distinct_col}")' if distinct_col else "COUNT(*)"
+    agg_expr = f"COUNT(DISTINCT {_sql_ident(distinct_col)})" if distinct_col else "COUNT(*)"
     try:
         row = con.execute(
-            f"SELECT {agg_expr} FROM read_parquet('{s3_glob}', union_by_name=true)"
+            f"SELECT {agg_expr} FROM read_parquet({_sql_quote(s3_glob)}, union_by_name=true)"
         ).fetchone()
         return int(row[0]) if row else 0
     except Exception:

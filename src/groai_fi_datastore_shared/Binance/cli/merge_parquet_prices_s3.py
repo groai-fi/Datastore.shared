@@ -3,9 +3,9 @@ Merge all part.*.parquet files for a Binance symbol on S3 into a single
 part.00000.parquet, then delete the old parts.
 
 This script is the S3 counterpart of merge_parquet_prices.py.
-Instead of Dask, it uses DuckDB's native S3 glob reads and COPY to write
-a deduplicated, date-sorted merged file directly in S3 without any local
-temporary storage.
+Instead of Dask, it uses DuckDB's native S3 glob reads for parallel reading and
+deduplication, then writes a price_parquet_v3-compliant ``part.00000.parquet`` via
+PyArrow (``write_parquet_to_s3``).
 
 Merge lifecycle
 ---------------
@@ -23,7 +23,7 @@ so future get_max_date_s3 and download appends work seamlessly.
 
 Safety model
 ------------
-1. Write part.00000.parquet via DuckDB COPY (DISTINCT ON date, ORDER BY date)
+1. Read & deduplicate via DuckDB (latest part wins per date), then write part.00000.parquet via PyArrow (write_parquet_to_s3)
 2. Validate: count merged rows == count pre-merge rows
 3. Only delete old part.<ts>.parquet if validation passes
 4. Raise RuntimeError on mismatch — old parts are left untouched
@@ -38,6 +38,8 @@ Usage (direct):
 Required env vars:
     S3_ENDPOINT_URL, S3_BUCKET_NAME, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY
 """
+from __future__ import annotations
+
 import argparse
 import os
 import sys
@@ -46,6 +48,8 @@ import duckdb
 import pandas as pd
 
 from groai_fi_datastore_shared.Binance.cli.s3_utils import (
+    _sql_ident,
+    _sql_quote,
     configure_duckdb_s3,
     count_parts_s3,
     count_rows_s3,
@@ -139,14 +143,14 @@ def _run_merge(
     # legacy exchange/symbol file columns and DuckDB's synthetic filename column.
     excluded_cols = {"exchange", "symbol", "filename"}
     desc_rows = con.execute(
-        f"DESCRIBE SELECT * FROM read_parquet('{s3_glob}', union_by_name=true)"
+        f"DESCRIBE SELECT * FROM read_parquet({_sql_quote(s3_glob)}, union_by_name=true)"
     ).fetchall()
     select_cols = [row[0] for row in desc_rows if row[0] not in excluded_cols]
     if "date" not in select_cols:
         raise RuntimeError(
             f"Cannot merge {symbol}: required 'date' column missing in {s3_glob} (found: {select_cols})"
         )
-    cols_sql = ", ".join(f'"{col}"' for col in select_cols)
+    cols_sql = ", ".join(_sql_ident(col) for col in select_cols)
     merged_df = con.execute(f"""
         SELECT {cols_sql}
         FROM (
@@ -156,12 +160,12 @@ def _run_merge(
                     PARTITION BY date
                     ORDER BY
                         COALESCE(
-                            TRY_CAST(regexp_extract(filename, '{_PART_ID_REGEX}', 1) AS BIGINT),
+                            TRY_CAST(regexp_extract(filename, {_sql_quote(_PART_ID_REGEX)}, 1) AS BIGINT),
                             -1
                         ) DESC,
                         filename DESC
                 ) AS _rn
-            FROM read_parquet('{s3_glob}', union_by_name=true, filename=true)
+            FROM read_parquet({_sql_quote(s3_glob)}, union_by_name=true, filename=true)
         )
         WHERE _rn = 1
         ORDER BY date
