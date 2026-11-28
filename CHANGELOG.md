@@ -1,5 +1,40 @@
 # Changelog
 
+## v0.3.0
+- **Breaking CLI Renames**:
+  - Renamed `binance-download-usdm` and `binance-download-usdm-s3` to `binance-download-usdm-perp-1m` and `binance-download-usdm-perp-1m-s3` (CLIs enforce `1m`-only candles; resample downstream for higher timeframes).
+  - Renamed `binance-download-funding-rate` and `binance-download-funding-rate-s3` to `binance-download-usdm-perp-funding` and `binance-download-usdm-perp-funding-s3`.
+- **Breaking Default S3 Root Renames**:
+  - Updated default USD-M S3 roots to `usdm_perp_1m_v3.parquet` (extended `1m` klines) and `usdm_perp_funding_v3.parquet` (funding rates) under `exchange=BinanceUSDM`.
+- **USD-M Auto-Update & Delisting Protection**:
+  - Added `binance-auto-update-usdm-s3` (`cli/auto_update_usdm_s3.py`) for S3 USD-M Perpetual `1m` kline and funding rate auto-catchup and compaction (`--dataset all|klines|funding`).
+  - Added Binance `exchangeInfo` active-symbol filtering (`get_active_spot_symbols`, `get_active_usdm_symbols`) with `--skip-symbols` and `--include-inactive` overrides across Spot and USD-M auto-updaters.
+  - Restricted `get_active_usdm_symbols` to `contract_type="PERPETUAL"` by default so quarterly delivery contracts (`CURRENT_QUARTER`, `NEXT_QUARTER`) are excluded (`#3`).
+- **Dataset Isolation, Validation & S3 Hardening**:
+  - Enforced Spot/USD-M kline/funding dataset target isolation via `validate_spot_only_target`, `validate_usdm_kline_target`, and `validate_usdm_funding_target`, plus normalized root-collision checks when `--dataset all` is passed to `binance-auto-update-usdm-s3` (`#4`, `#5`).
+  - Guarded `binance-backfill-fix-s3` (`cli/backfill_fix_s3.py`) against non-Spot targets before opening DuckDB S3 connections, added `_sql_quote` and `_sql_ident` escaping in `cli/s3_utils.py`, quoted interpolated DuckDB S3 paths/identifiers, and aligned `merge_parquet_prices_s3` docstrings with PyArrow `write_parquet_to_s3` (`#4`).
+  - Enforced finite non-negative float validation (`math.isfinite`) on `pause`, `retry_backoff`, and `max_retry_after` in `BinanceFuturesDownloader` and finite non-negative `--pause` across USD-M/funding CLIs, plus safe `Retry-After` `nan`/`inf` parsing (`#3`, `#5`).
+  - Made `--skip-symbols` matching case-insensitive (`symbol.upper() in skip_symbols`) across `auto_update_prices`, `auto_update_prices_s3`, and `auto_update_usdm_s3` (`#5`).
+  - Scoped `[tool.ruff]` in `pyproject.toml` and added `make lint`, `make lint-all`, and `make format` targets (`#6`).
+  - Updated `cli/__init__.py` exports (`__all__` for all 19 modules) and docstring (all 16 CLI commands), replaced stale `DuckDB COPY` upload docstrings in `download_price_binance_s3.py`, and synced `README.md`, `PRICE_PARQUET_V3_SPEC.md`, and `Binance/cli/README.md` (`#7`).
+- **Packaging**: Added PEP 639 license metadata in `pyproject.toml`, excluded `*.pkl` build artifacts, and synchronized `groai_fi_datastore_shared.__version__ = "0.3.0"`.
+
+## v0.2.6 (2026-11-28)
+- Documented USD-M Perpetual and funding rate CLIs, `PRICE_PARQUET_V3_SPEC.md` Rules 7–9, and hardening (`#1`): `next_kline_start` calendar-aware `1M` resume via `dateutil.relativedelta`, nullable `markPrice` handling, atomic `FileLock.refresh`, `count_rows_s3(..., distinct_col=...)`, numeric part-ID merge sorting, and `DuckDB` `LOAD httpfs` ordering.
+
+## v0.2.5 (2026-11-28)
+- Added `BinanceFuturesDownloader.py`, `cli/parquet_v3_utils.py`, USD-M kline/funding schemas in `schema.py`, and initial USD-M and funding rate CLI downloaders.
+
+## v0.2.4 (2026-04-14)
+- Implemented `PRICE_PARQUET_V3_SPEC.md` strict Parquet v3 schema enforcement (`date` UTC `us` index, dictionary-encoded `yymm`, Hive-only `exchange`/`symbol`).
+- Added `cli/s3_utils.py` (`write_parquet_to_s3` via PyArrow + `s3fs`, replacing `DuckDB COPY` writes), `binance-backfill-fix-s3` (`cli/backfill_fix_s3.py`), and split `schema.py` file vs. Hive columns.
+
+## v0.2.3 (2026-04-12)
+- Added missing `joblib>=1.2.0` runtime dependency in `pyproject.toml`.
+
+## v0.2.2 (2026-04-11)
+- Minor README formatting update and package version bump.
+
 ## v0.2.1
 - Added S3 native CLI tools (download, merge, list, remove) powered by DuckDB.
 - Added local filesystem parity scripts (`binance-list-symbols`, `binance-remove-symbol`).

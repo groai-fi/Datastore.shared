@@ -1,278 +1,115 @@
-# Binance CLI Entry Scripts
+# Binance CLI Entry Scripts (`groai_fi_datastore_shared.Binance.cli`)
 
-This directory contains standalone entry scripts for the Binance module. All scripts are self-contained and can be called directly from the command line.
+This directory contains all installed CLI entry-point scripts and shared local/S3 helpers for `groai-fi-datastore-shared` (`v0.3.0`). All scripts use absolute `groai_fi_datastore_shared.*` imports and require no local path hacks or file loggers.
 
 ---
 
 ## Script Relationships
 
-Understanding how the scripts relate to each other is important when choosing which one to run.
-
 ```
-download_data_from_binance_1minute()   ← stateless Binance API fetcher
-        │                                (BinanceMarketDataDownloader.py)
-        │                                Returns a plain pandas DataFrame.
-        │                                Has NO knowledge of local paths or S3.
-        │
-        ├─▶ download_price_binance.py      saves locally via Dask / pyarrow
-        └─▶ download_price_binance_s3.py   saves to S3 via DuckDB COPY
+Spot 1m OHLCV:
+  BinanceMarketDataDownloader.download_data_from_binance_1minute()
+    ├─▶ download_price_binance.py      saves locally via Dask / PyArrow
+    └─▶ download_price_binance_s3.py   reads MAX(date) via DuckDB httpfs, writes via PyArrow (write_parquet_to_s3)
 
-auto_update_prices.py      discovers symbols via local filesystem → orchestrates local scripts
-auto_update_prices_s3.py   discovers symbols via S3 boto3 listing  → orchestrates S3 scripts
+USD-M Perpetual 1m Klines & Funding Rates:
+  BinanceFuturesDownloader (iter_usdm_klines, iter_funding_rate, get_active_usdm_symbols)
+    ├─▶ download_usdm_binance.py / download_funding_rate_binance.py         saves locally via PyArrow (write_parquet_v3_local)
+    └─▶ download_usdm_binance_s3.py / download_funding_rate_binance_s3.py   reads MAX(date) via DuckDB httpfs, writes via PyArrow (write_parquet_to_s3)
+
+Auto-Updaters & Maintenance:
+  auto_update_prices.py      discovers local Spot symbols → updates + merges (Spot-only)
+  auto_update_prices_s3.py   discovers S3 Spot symbols    → updates + merges (Spot-only)
+  auto_update_usdm_s3.py     discovers S3 USD-M symbols   → updates 1m klines & funding + merges
+  backfill_fix_s3.py         one-shot Spot S3 schema backfill fixer
 ```
-
-**Key insight:** If you change the download logic in `BinanceMarketDataDownloader.py`
-(e.g. retry strategy, batch step size), both local and S3 download scripts benefit
-automatically because they share the same API fetcher. Only the *save* step differs.
 
 ---
 
-## S3 Scripts
+## Registered CLI Commands (`pyproject.toml`)
 
-The S3 scripts upload data directly to an S3-compatible object store using DuckDB's
-`httpfs` extension. No local volume or persistent disk is required.
+### Local Commands (7)
 
-### Required Environment Variables
+| Command | Module & Entrypoint | Purpose |
+|---|---|---|
+| `binance-download-price` | `download_price_binance:run` | Download/append Spot OHLCV to local Parquet v3 (`--start_date` required) |
+| `binance-merge-parquet` | `merge_parquet_prices:run` | Compact local Spot Parquet shards (Spot-only) |
+| `binance-auto-update` | `auto_update_prices:main` | Auto-catchup & compact local Spot symbols (`--skip-symbols`, `--include-inactive`) |
+| `binance-list-symbols` | `list_symbols:run` | Inspect local tracked symbols and part counts |
+| `binance-remove-symbol` | `remove_symbol:run` | Remove a symbol's local Parquet directory |
+| `binance-download-usdm-perp-1m` | `download_usdm_binance:run` | Download USD-M Perpetual `1m` extended klines locally (`1m`-only) |
+| `binance-download-usdm-perp-funding` | `download_funding_rate_binance:run` | Download USD-M Perpetual funding rates locally |
+
+### S3 Commands (9)
+
+| Command | Module & Entrypoint | Purpose |
+|---|---|---|
+| `binance-download-price-s3` | `download_price_binance_s3:run` | Download/append Spot OHLCV directly to S3 via PyArrow (`write_parquet_to_s3`) |
+| `binance-merge-parquet-s3` | `merge_parquet_prices_s3:run` | Compact S3 shards into `part.00000.parquet` across Spot, USD-M & funding |
+| `binance-auto-update-s3` | `auto_update_prices_s3:main` | Auto-discover S3 Spot symbols, download gaps, merge when parts > threshold |
+| `binance-list-symbols-s3` | `list_symbols_s3:run` | Inspect S3 symbols: last UTC date, part count, status |
+| `binance-remove-symbol-s3` | `remove_symbol_s3:run` | Permanently delete S3 data for a symbol (`--yes` for non-interactive) |
+| `binance-backfill-fix-s3` | `backfill_fix_s3:run` | One-shot Spot-only backfill rewriting legacy S3 files to Parquet v3 |
+| `binance-download-usdm-perp-1m-s3` | `download_usdm_binance_s3:run` | Download USD-M Perpetual `1m` extended klines to S3 (`usdm_perp_1m_v3.parquet`) |
+| `binance-download-usdm-perp-funding-s3` | `download_funding_rate_binance_s3:run` | Download USD-M Perpetual funding rates to S3 (`usdm_perp_funding_v3.parquet`) |
+| `binance-auto-update-usdm-s3` | `auto_update_usdm_s3:main` | Auto-update tracked S3 USD-M Perpetual `1m` klines and funding rates |
+
+---
+
+## S3 Architecture & Environment Variables
+
+S3 scripts use:
+- **DuckDB (`httpfs`)** for read/merge SQL queries (`get_max_date_s3`, `count_rows_s3`, `merge_parquet_prices_s3` `SELECT` reads with `_sql_quote` / `_sql_ident` escaping).
+- **PyArrow + `s3fs`** (`s3_utils.write_parquet_to_s3` via `parquet_v3_utils.build_v3_parquet_table`) for all `price_parquet_v3` writes (`date` UTC `us` index, dictionary-encoded `yymm`, Hive-only `exchange`/`symbol`).
+- **`boto3`** for S3 prefix listing and batch key deletion.
+
+Required environment variables:
 
 ```bash
 export S3_ENDPOINT_URL=https://t3.storageapi.dev
 export S3_BUCKET_NAME=stashed-bento-3z1jiwv2yj7
 export S3_ACCESS_KEY_ID=<your-key>
 export S3_SECRET_ACCESS_KEY=<your-secret>
-
-# Still needed for Binance API access:
 export BINANCE_API_KEY=<your-key>
 export BINANCE_API_SECRET=<your-secret>
 ```
 
 ### S3 Data Layout
 
-```
-s3://<bucket>/prices_v3.parquet/
-└── exchange=Binance/
-    └── symbol=BTCUSDT/
-        ├── part.00000.parquet    ← single merged file (post-merge)
-        ├── part.1744000000.parquet  ← appended since last merge
-        └── part.1744001000.parquet
+```text
+s3://<bucket>/prices_v3.parquet/exchange=Binance/symbol=BTCUSDT/
+  ├── part.00000.parquet
+  └── part.<unix_ts>.parquet
+
+s3://<bucket>/usdm_perp_1m_v3.parquet/exchange=BinanceUSDM/symbol=BTCUSDT/
+  └── part.<unix_ts_ms>.parquet
+
+s3://<bucket>/usdm_perp_funding_v3.parquet/exchange=BinanceUSDM/symbol=BTCUSDT/
+  └── part.<unix_ts_ms>.parquet
 ```
 
-The glob `part.*.parquet` always includes `part.00000.parquet` (00000 matches *),
-so `get_max_date_s3` and future appends work seamlessly across merged and new parts.
-
-### Symbol Lifecycle: Add / Remove / List / Update
+### Quick Usage Examples
 
 ```bash
-# ── INSPECT ──────────────────────────────────────────────
-# See all tracked symbols with last date, part count, status
-binance-list-symbols-s3
+# Local Spot download (--start_date is required)
+binance-download-price --symbol BTCUSDT --tframe 1m --path /data/prices_v3.parquet --start_date 2024/01/01
 
-# ── ADD A NEW TOKEN ───────────────────────────────────────
-# One-time bootstrap — auto_update-s3 discovers it automatically after this
-binance-download-price-s3 --symbol SOLUSDT --start-date 2021/01/01
+# S3 Spot auto-update (use --skip-symbols or --include-inactive to override exchangeInfo filter)
+binance-auto-update-s3 --exchange Binance --bucket my-bucket --tframe 1m
 
-# ── REMOVE A TOKEN ────────────────────────────────────────
-# Interactive (prompts you to type the symbol name to confirm)
-binance-remove-symbol-s3 --symbol SOLUSDT
+# S3 USD-M 1m klines & funding auto-update
+binance-auto-update-usdm-s3 --bucket my-bucket --dataset all
 
-# Non-interactive (for scripts / cron jobs)
-binance-remove-symbol-s3 --symbol SOLUSDT --yes
-
-# ── UPDATE ALL TRACKED TOKENS ─────────────────────────────
-# Discovers all symbols on S3, downloads gaps, merges when needed
-binance-auto-update-s3
-
-# ── UPDATE A SINGLE TOKEN ─────────────────────────────────
-binance-download-price-s3 --symbol BTCUSDT
-binance-merge-parquet-s3 --symbol BTCUSDT   # optional, only if compaction needed
-
-# ── DEBUG ─────────────────────────────────────────────────
-# Merge without deleting old parts (inspect before committing)
-binance-merge-parquet-s3 --symbol BTCUSDT --no-delete-parts
-
-# Auto-update without triggering merge (high threshold)
-binance-auto-update-s3 --merge-threshold 9999
-```
-
-### Complete S3 Command Reference
-
-| Command | Description |
-|---|---|
-| `binance-download-price-s3` | Download/append data for one symbol → S3 |
-| `binance-merge-parquet-s3` | Merge all parts → `part.00000.parquet`, delete old parts |
-| `binance-auto-update-s3` | Auto-discover all symbols, download gaps, merge if needed |
-| `binance-list-symbols-s3` | Inspect tracked symbols: last date, part count, status |
-| `binance-remove-symbol-s3` | Permanently delete all S3 data for a symbol |
-
-### Merge Lifecycle
-
-```
-Every N minutes (cron / scheduled job):
-    binance-download-price-s3 → part.<ts>.parquet appended to S3
-
-When parts > 50 (auto_update-s3 threshold):
-    1. Read all part.*.parquet via DuckDB glob
-    2. Deduplicate by date, sort ascending
-    3. Write part.00000.parquet to S3
-    4. Validate: merged row count == pre-merge row count
-    5. Delete all old part.<ts>.parquet (keep part.00000.parquet)
-
-Next download cycle:
-    part.<ts>.parquet sits alongside part.00000.parquet
-    → both included in glob → get_max_date_s3 works correctly ✅
+# S3 USD-M merge compaction (preserve schema)
+binance-merge-parquet-s3 --price-root usdm_perp_1m_v3.parquet --exchange BinanceUSDM --symbol BTCUSDT --bucket my-bucket
 ```
 
 ---
 
-## Available Scripts (Local)
+## Shared Helper Modules
 
+- **`shared.py`**: Target isolation validators (`validate_spot_only_target`, `validate_usdm_kline_target`, `validate_usdm_funding_target`, `normalize_target_root`), `validate_non_negative_finite`, `parse_skip_symbols`, `get_active_spot_symbols`, `copy_dir`, `del_dir`.
+- **`s3_utils.py`**: `configure_duckdb_s3`, `_sql_quote`, `_sql_ident`, `get_s3_prefix`, `get_s3_glob`, `list_s3_symbols`, `list_part_keys`, `count_parts_s3`, `get_max_date_s3`, `count_rows_s3`, `write_parquet_to_s3`, `delete_s3_keys`, `delete_s3_prefix`.
+- **`parquet_v3_utils.py`**: `ensure_utc`, `build_v3_parquet_table`, `write_parquet_v3_local`, `get_max_date_local`, `next_part_path`.
 
-### 1. download_price_binance.py
-
-Download historical price data from Binance.
-
-**Usage:**
-```bash
-python download_price_binance.py \
-    --exchange Binance \
-    --symbol BTCUSDT \
-    --tframe 1m \
-    --path appData/trainData_crypto/prices_v3.parquet \
-    --start_date 2024/01/01
-```
-
-**Arguments:**
-- `--exchange`: Exchange name (default: Binance)
-- `--symbol`: Trading pair symbol (e.g., BTCUSDT)
-- `--tframe`: Timeframe (e.g., 1m, 5m, 1h)
-- `--path`: Path to store price data
-- `--start_date`: Start date in YYYY/MM/DD format
-
-### 2. merge_parquet_prices.py
-
-Merge and compact parquet price files into fewer partitions.
-
-**Usage:**
-```bash
-python merge_parquet_prices.py \
-    --exchange Binance \
-    --symbol BTCUSDT \
-    --path appData/trainData_crypto/prices_v3.parquet \
-    --interval_base 1m
-```
-
-**Arguments:**
-- `--exchange`: Exchange name
-- `--symbol`: Trading pair symbol
-- `--path`: Path to price data
-- `--interval_base`: Base interval (e.g., 1m)
-
-**Note:** This script creates a backup before merging.
-
-### 3. auto_update_prices.py
-
-Automatically update prices for all symbols in the data directory.
-
-**Usage:**
-```bash
-python auto_update_prices.py
-```
-
-**Features:**
-- Automatically discovers all symbols in `appData/trainData_crypto/prices_v3.parquet/exchange=Binance/`
-- Determines the last date for each symbol
-- Downloads new data from the last date + 1 day
-- Merges the data into 10 partitions
-
-**Configuration:**
-- Uses `.venv/bin/python` if available
-- Falls back to system Python if venv not found
-
-### 4. test_download_price_binance.py
-
-Unit tests for download and merge functionality.
-
-**Usage:**
-```bash
-python test_download_price_binance.py
-```
-
-**Tests:**
-1. Fresh download from empty directory
-2. Merge parquet files
-3. Gap filling (deletes a middle partition and re-downloads)
-
-**Configuration:**
-- Test symbol: `BCHUSDT`
-- Test start date: `2026/01/19`
-
-### 5. shared.py
-
-Shared utility functions used by the entry scripts.
-
-**Functions:**
-- `copy_dir(source_dir, destination_dir, logger)`: Copy directory with logging
-- `del_dir(destination_dir, logger)`: Delete directory with logging
-
-## Dependencies
-
-All scripts depend on the parent Binance module:
-- `Binance.BinanceMarketDataDownloader`
-- `Binance.helper`
-- `Binance.utils`
-- `Binance.schema`
-
-## Running from Project Root
-
-All scripts are designed to be run from the project root directory:
-
-```bash
-cd /Users/hamiltonwang/MyCode/AIHedge/groai.01
-.venv/bin/python 3rd_party/Binance/entry/download_price_binance.py --exchange Binance --symbol BTCUSDT --tframe 1m --path appData/trainData_crypto/prices_v3.parquet --start_date 2024/01/01
-```
-
-## Environment Setup
-
-The scripts automatically:
-1. Add the parent directory to `sys.path` for imports
-2. Use `.venv/bin/python` if available
-3. Create log files in `logs/` directory
-4. Handle relative paths from project root
-
-## Logging
-
-All scripts create log files in the `logs/` directory:
-- `script_download_price_binance.log`
-- `script_merge_parquet_prices.log`
-
-Logs include:
-- Timestamp
-- Log level
-- Script name
-- Line number
-- Thread ID
-- Message
-
-## Error Handling
-
-All scripts:
-- Use `readable_error()` for detailed error messages
-- Exit with status code 1 on error
-- Log errors to both console and log file
-
-## Data Structure
-
-Expected data directory structure:
-```
-appData/trainData_crypto/prices_v3.parquet/
-└── exchange=Binance/
-    └── symbol=BTCUSDT/
-        ├── part.0.parquet
-        ├── part.1.parquet
-        └── ...
-```
-
-## Notes
-
-- All scripts are standalone and don't depend on external `app.*`, `api.*`, or `config.*` modules
-- The Binance module must be properly modularized (see parent README_MODULARIZATION.md)
-- Scripts use the virtual environment Python if available
+See the root [`README.md`](../../../../README.md) and [`PRICE_PARQUET_V3_SPEC.md`](../../../../PRICE_PARQUET_V3_SPEC.md) for the full contract and testing guide.

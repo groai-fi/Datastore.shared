@@ -172,13 +172,14 @@ Each `date` value must be unique within a symbol's dataset across all part files
 - USD-M Perpetual `1m` klines **MUST** be written under `usdm_perp_1m_v3.parquet` with `exchange=BinanceUSDM` (never mixed into Spot `prices_v3.parquet/exchange=Binance`).
 - Roots named `*_1m_*` **MUST** store `1m` candles only; writers and CLIs **MUST** reject non-`1m` kline writes into `usdm_perp_1m_v3.parquet` (resample downstream from `1m` for `15m`/`1h`/`4h`/`1d` `DS-*` snapshots).
 - USD-M Perpetual funding rates **MUST** be written under `usdm_perp_funding_v3.parquet` with `exchange=BinanceUSDM`.
+- CLIs **MUST** enforce dataset target isolation (`validate_spot_only_target`, `validate_usdm_kline_target`, `validate_usdm_funding_target`), prevent colliding kline/funding roots in `binance-auto-update-usdm-s3` (`--dataset all`), and filter active USD-M contracts via `get_active_usdm_symbols(..., contract_type="PERPETUAL")` by default.
 - Local incremental writes **MUST** use millisecond-unique filenames (`part.<unix_ts_ms>.parquet`) under `FileLock(..., safety_buffer=0)` with atomic `os.replace` so rapid consecutive runs never overwrite earlier parts or leave partial files.
 
 ### Rule 8 — USD-M extended klines types, pagination & catch-up
 
 - `number_of_trades` **MUST** be `INT64` (`int64`); all price and volume columns (`open`, `high`, `low`, `close`, `volume`, `quote_asset_volume`, `taker_buy_base_asset_volume`, `taker_buy_quote_asset_volume`) **MUST** be `DOUBLE` (`float64`).
-- `/fapi/v1/klines` pagination **MUST** advance with `cursor = last_open_time_ms + 1`, validate `1 <= limit <= 1500` (default `1000`), and drop unclosed live candles (`close_time >= end_ms`) by default (`include_unclosed=False`).
-- Incremental catch-up **MUST** resume via `next_kline_start(MAX(date), tframe)` (which uses `dateutil.relativedelta(months=1)` for `1M` so 28/29/31-day months are never skipped) and exit with `0` rows written when `start_dt >= end_dt`.
+- `/fapi/v1/klines` pagination **MUST** advance with `cursor = last_open_time_ms + 1`, validate `1 <= limit <= 1500` (default `1000`), reject non-finite or negative `pause` / `retry_backoff` / `max_retry_after` values (`math.isfinite`), and drop unclosed live candles (`close_time >= end_ms`) by default (`include_unclosed=False`).
+- Incremental catch-up **MUST** resume via `next_kline_start(MAX(date), tframe)` and exit with `0` rows written when `start_dt >= end_dt`. Note that `1M` monthly resume (using `dateutil.relativedelta(months=1)` so 28/29/31-day months are never skipped) applies **only** to the lower-level Python API (`next_kline_start`, `download_usdm_klines`, `iter_usdm_klines`); the `usdm_perp_1m_v3.parquet` dataset and `binance-download-usdm-perp-1m` / `binance-download-usdm-perp-1m-s3` / `binance-auto-update-usdm-s3` CLIs enforce `1m`-only candles (Rule 7).
 - S3 catch-up **MUST** verify `count_parts_s3(...) == 0` before using `start_date_fallback`; if existing parts are present and `MAX(date)` cannot be read, writers **MUST** fail fast rather than silently re-downloading from `start_date_fallback`.
 
 ### Rule 9 — Funding rate nullable `mark_price` & millisecond-safe catch-up
@@ -207,8 +208,9 @@ from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import write_parquet
 write_parquet_v3_local(df, dest_path)  # atomic write via build_v3_parquet_table
 ```
 
-Direct `DuckDB COPY` is **only** permitted for read/merge operations (SELECT path),
-never for the final write step.
+DuckDB SQL (`read_parquet` / `SELECT`) is used **only** for read/merge queries
+(with `_sql_quote` / `_sql_ident` escaping); `DuckDB COPY` is **never** permitted
+for writing `price_parquet_v3` files.
 
 ---
 
@@ -259,12 +261,15 @@ print("✅ Schema complies with price_parquet_v3 spec")
 | `schema.price_parquet_hive_columns` | `schema.py` | Partition columns (path only) |
 | `schema.usdm_kline_parquet_file_columns` | `schema.py` | Canonical list of USD-M extended kline file columns |
 | `schema.funding_rate_parquet_file_columns` | `schema.py` | Canonical list of funding rate file columns |
-| `download_usdm_klines`, `iter_usdm_klines`, `download_funding_rate`, `iter_funding_rate`, `next_kline_start` | `BinanceFuturesDownloader.py` | Pure-API UTC fetchers, retry/backoff, chunked iterators & calendar-aware resume |
-| `write_parquet_to_s3(df, path)` | `cli/s3_utils.py` | Compliant S3 write (delegates to `build_v3_parquet_table`: UTC `us` index + dict `yymm`) |
+| `download_usdm_klines`, `iter_usdm_klines`, `download_funding_rate`, `iter_funding_rate`, `get_active_usdm_symbols`, `interval_to_timedelta`, `next_kline_start`, `_validate_non_negative_finite` | `BinanceFuturesDownloader.py` | Pure-API UTC fetchers, `PERPETUAL` active-symbol discovery, retry/backoff & finite-float checks, chunked iterators & calendar-aware resume |
+| `write_parquet_to_s3(df, path)`, `get_max_date_s3`, `count_rows_s3`, `_sql_quote`, `_sql_ident` | `cli/s3_utils.py` | Compliant S3 write (delegates to `build_v3_parquet_table`: UTC `us` index + dict `yymm`), DuckDB S3 read helpers & SQL literal/identifier escaping |
 | `ensure_utc`, `build_v3_parquet_table`, `write_parquet_v3_local` | `cli/parquet_v3_utils.py` | Compliant local atomic v3 write, UTC normalization & `MAX(date)` lookup |
+| `validate_spot_only_target`, `validate_usdm_kline_target`, `validate_usdm_funding_target`, `normalize_target_root`, `validate_non_negative_finite`, `parse_skip_symbols`, `get_active_spot_symbols` | `cli/shared.py` | Dataset/exchange isolation guards, finite `--pause` checks, case-insensitive `--skip-symbols`, and Spot `exchangeInfo` active-symbol discovery |
 | `run_for_symbol(...)` | `cli/merge_parquet_prices_s3.py` | Schema-preserving S3 compaction across Spot, USD-M, and funding rate datasets |
+| `run_for_symbol(...)` | `cli/backfill_fix_s3.py` | Spot-only one-shot legacy S3 backfill schema fixer (`prices_v3.parquet`) |
+| `main(...)`, `parse_arguments(...)` | `cli/auto_update_usdm_s3.py` | S3 USD-M Perpetual `1m` kline & funding rate auto-updater with root-collision guard & compaction |
 | `_shape_df(df, symbol, exchange)` | `cli/download_price_binance_s3.py` | Shapes raw Spot klines to spec |
-| `download_usdm_binance[_s3].py`, `download_funding_rate_binance[_s3].py` | `cli/` | Local & S3 CLIs for USD-M extended klines & funding rates |
+| `download_usdm_binance[_s3].py`, `download_funding_rate_binance[_s3].py` | `cli/` | Local & S3 CLIs for USD-M extended `1m` klines & funding rates |
 
 ---
 

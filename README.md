@@ -12,7 +12,7 @@ Shared datastore utilities for **GroAI.fi** — Binance market data downloading,
 ## Features
 
 - **Market Data Downloading** — Incremental Binance Spot OHLCV, USD-M Futures extended klines, and funding rate history with automatic catch-up from where you left off
-- **Parquet Storage** — Hive-partitioned Parquet files (`exchange=X/symbol=Y/part.N.parquet`) powered by Dask (local) and DuckDB (S3)
+- **Parquet Storage** — Hive-partitioned Parquet files (`exchange=X/symbol=Y/part.N.parquet`) powered by Dask / PyArrow (local) and PyArrow / DuckDB HTTPFS (S3)
 - **File Locking** — Safe concurrent writes via `.write.lock` file with stale-lock detection (Local filesystem only)
 - **Order Execution** — `BinanceOrder`, `BinanceClient` with spot and margin support
 - **Backtesting** — `BacktestOrder`, `BacktestOrderData` for strategy simulation
@@ -60,10 +60,11 @@ The package exposes identical pipelines for **Local Filesystems** and **S3 Stora
 Run data engineering workflows directly onto a mounted drive via Dask and PyArrow files:
 ```bash
 # 1. Download
-binance-download-price --symbol BTCUSDT --tframe 1m --path /path/to/prices_v3.parquet
+binance-download-price --symbol BTCUSDT --tframe 1m --path /path/to/prices_v3.parquet --start_date 2024/01/01
 # 2. Merge shards (Spot-only — DO NOT run on usdm_perp_1m_v3.parquet or usdm_perp_funding_v3.parquet)
 binance-merge-parquet --exchange Binance --symbol BTCUSDT --path /path/to/prices_v3.parquet --interval_base 1m
 # 3. Auto-catchup all tracked symbols (Spot-only — prices_v3.parquet / exchange=Binance)
+# Skips delisted/inactive symbols via Binance exchangeInfo (use --skip-symbols or --include-inactive to override)
 binance-auto-update --exchange Binance --path /path/to/prices_v3.parquet --tframe 1m
 # 4. View tracked symbols
 binance-list-symbols --path /path/to/prices_v3.parquet
@@ -98,6 +99,8 @@ binance-download-usdm-perp-1m-s3 --symbol BTCUSDT --bucket my-bucket --price-roo
 binance-download-usdm-perp-funding-s3 --symbol BTCUSDT --bucket my-bucket --funding-root usdm_perp_funding_v3.parquet --start-date 2019/09/01 --exchange BinanceUSDM
 # S3 8. Auto-catchup all tracked USD-M Perpetual symbols (1m klines + funding rates, skips delisted contracts)
 binance-auto-update-usdm-s3 --bucket my-bucket --dataset all
+# S3 9. One-shot Spot backfill schema fixer (Spot-only — prices_v3.parquet / exchange=Binance)
+binance-backfill-fix-s3 --bucket my-bucket --dry-run
 ```
 
 ### USD-M Perpetual & Funding Rate Defaults
@@ -132,7 +135,7 @@ config = BinanceConfig.from_env()
 
 # Trading client
 from groai_fi_datastore_shared.Binance import BinanceClient
-client = BinanceClient(config)
+client = BinanceClient(config.api_key, config.api_secret)
 ```
 
 ---
@@ -170,10 +173,12 @@ make publish-test
 ```
 
 To release a new version:
-1. Bump the `version` field in `pyproject.toml`
-2. Commit and push
-3. Tag: `git tag v0.2.0 && git push origin v0.2.0`
-4. GitHub Actions will automatically build and publish to PyPI
+1. Bump `version` in `pyproject.toml` and `__version__` in `src/groai_fi_datastore_shared/__init__.py`
+2. Update `CHANGELOG.md` (and `PRICE_PARQUET_V3_SPEC.md` if schemas or CLI contracts changed)
+3. Run `make lint && make test`
+4. Commit and push
+5. Tag: `git tag v0.3.0 && git push origin v0.3.0`
+6. GitHub Actions will automatically build and publish to PyPI
 
 ---
 

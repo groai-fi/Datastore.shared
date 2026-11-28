@@ -1,5 +1,5 @@
 """
-Download Binance price data directly to S3 via DuckDB.
+Download Binance Spot price data directly to S3 via PyArrow (with DuckDB S3 MAX(date) resume).
 
 This script is the S3 counterpart of download_price_binance.py.
 
@@ -12,7 +12,7 @@ That function contacts the Binance REST API and returns a plain pandas
 DataFrame — it has no knowledge of local paths or S3. Only the *save*
 step differs:
   - download_price_binance.py    → saves locally via Dask / pyarrow
-  - download_price_binance_s3.py → uploads to S3 via DuckDB COPY
+  - download_price_binance_s3.py → queries MAX(date) with DuckDB S3 and uploads via PyArrow (write_parquet_to_s3)
 
 Usage (installed CLI):
     binance-download-price-s3 --symbol BTCUSDT --start-date 2024/01/01
@@ -52,7 +52,7 @@ from groai_fi_datastore_shared.Binance.utils import readable_error
 
 def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(
-        description="Download Binance price data and upload to S3 via DuckDB."
+        description="Download Binance Spot price data and upload to S3 via PyArrow (write_parquet_to_s3)."
     )
     parser.add_argument("--symbol", type=str, required=True,
                         help="Trading pair symbol (e.g. BTCUSDT)")
