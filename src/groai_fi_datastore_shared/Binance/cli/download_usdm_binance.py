@@ -29,6 +29,10 @@ from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
     next_part_path,
     write_parquet_v3_local,
 )
+from groai_fi_datastore_shared.Binance.cli.shared import (
+    validate_non_negative_finite,
+    validate_usdm_kline_target,
+)
 from groai_fi_datastore_shared.Binance.helper import FileLock
 from groai_fi_datastore_shared.Binance.utils import readable_error
 
@@ -101,10 +105,10 @@ def run_for_symbol(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> int:
     """Incrementally download USD-M klines for one symbol to local Parquet v3."""
+    validate_usdm_kline_target(exchange, root_path, "binance-download-usdm-perp-1m")
     if chunk_rows <= 0:
         raise ValueError(f"chunk_rows must be > 0, got {chunk_rows}")
-    if pause < 0:
-        raise ValueError(f"pause must be >= 0, got {pause}")
+    validate_non_negative_finite("pause", pause)
     if "_1m_" in Path(root_path).name and tframe != "1m":
         raise ValueError(
             f"Root '{Path(root_path).name}' is 1m-only (got tframe='{tframe}'). "
@@ -175,8 +179,11 @@ def run(argv: Sequence[str] | None = None) -> None:
     if args.chunk_rows <= 0:
         print(f"Error: --chunk-rows must be > 0, got {args.chunk_rows}.")
         sys.exit(1)
-    if args.pause < 0:
-        print(f"Error: --pause must be >= 0, got {args.pause}.")
+    try:
+        validate_usdm_kline_target(args.exchange, args.path, "binance-download-usdm-perp-1m")
+        validate_non_negative_finite("--pause", args.pause)
+    except ValueError as e:
+        print(f"Error: {e}")
         sys.exit(1)
 
     try:

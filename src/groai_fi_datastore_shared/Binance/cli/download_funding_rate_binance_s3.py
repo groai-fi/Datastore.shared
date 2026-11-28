@@ -32,6 +32,10 @@ from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     get_s3_prefix,
     write_parquet_to_s3,
 )
+from groai_fi_datastore_shared.Binance.cli.shared import (
+    validate_non_negative_finite,
+    validate_usdm_funding_target,
+)
 from groai_fi_datastore_shared.Binance.utils import readable_error
 
 
@@ -102,10 +106,10 @@ def run_for_symbol(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> int:
     """Download funding rates for one symbol and upload to S3 as Parquet v3."""
+    validate_usdm_funding_target(exchange, funding_root, "binance-download-usdm-perp-funding-s3")
     if chunk_rows <= 0:
         raise ValueError(f"chunk_rows must be > 0, got {chunk_rows}")
-    if pause < 0:
-        raise ValueError(f"pause must be >= 0, got {pause}")
+    validate_non_negative_finite("pause", pause)
     s3_prefix = get_s3_prefix(bucket, funding_root, exchange, symbol)
     s3_glob = get_s3_glob(bucket, funding_root, exchange, symbol)
 
@@ -171,8 +175,11 @@ def run(argv: Sequence[str] | None = None) -> None:
     if args.chunk_rows <= 0:
         print(f"Error: --chunk-rows must be > 0, got {args.chunk_rows}.")
         sys.exit(1)
-    if args.pause < 0:
-        print(f"Error: --pause must be >= 0, got {args.pause}.")
+    try:
+        validate_usdm_funding_target(args.exchange, args.funding_root, "binance-download-usdm-perp-funding-s3")
+        validate_non_negative_finite("--pause", args.pause)
+    except ValueError as e:
+        print(f"Error: {e}")
         sys.exit(1)
 
     if not args.bucket:

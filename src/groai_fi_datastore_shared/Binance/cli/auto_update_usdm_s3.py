@@ -21,7 +21,6 @@ import os
 import sys
 from collections.abc import Sequence
 from datetime import datetime
-from pathlib import Path
 
 from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
     get_active_usdm_symbols,
@@ -39,7 +38,13 @@ from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     count_parts_s3,
     list_s3_symbols,
 )
-from groai_fi_datastore_shared.Binance.cli.shared import parse_skip_symbols
+from groai_fi_datastore_shared.Binance.cli.shared import (
+    normalize_target_root,
+    parse_skip_symbols,
+    validate_non_negative_finite,
+    validate_usdm_funding_target,
+    validate_usdm_kline_target,
+)
 from groai_fi_datastore_shared.Binance.utils import readable_error
 
 
@@ -117,29 +122,24 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def _validate_usdm_args(args: argparse.Namespace) -> None:
     if not args.bucket:
         raise ValueError("S3 bucket not specified. Set --bucket or $S3_BUCKET_NAME.")
-    if str(args.exchange).strip().lower() == "binance":
-        raise ValueError(
-            "binance-auto-update-usdm-s3 is for USD-M Futures (e.g. --exchange BinanceUSDM). "
-            "Use binance-auto-update-s3 for Spot."
-        )
     if args.dataset in ("all", "klines"):
-        parts = {p.lower() for p in Path(str(args.price_root).rstrip("/\\")).parts}
-        if "prices_v3.parquet" in parts:
-            raise ValueError(
-                "binance-auto-update-usdm-s3 cannot target Spot root 'prices_v3.parquet' via --price-root."
-            )
+        validate_usdm_kline_target(
+            args.exchange, args.price_root, "binance-auto-update-usdm-s3"
+        )
     if args.dataset in ("all", "funding"):
-        parts = {p.lower() for p in Path(str(args.funding_root).rstrip("/\\")).parts}
-        if "prices_v3.parquet" in parts:
-            raise ValueError(
-                "binance-auto-update-usdm-s3 cannot target Spot root 'prices_v3.parquet' via --funding-root."
-            )
+        validate_usdm_funding_target(
+            args.exchange, args.funding_root, "binance-auto-update-usdm-s3"
+        )
+    if args.dataset == "all" and normalize_target_root(args.price_root) == normalize_target_root(args.funding_root):
+        raise ValueError(
+            "binance-auto-update-usdm-s3 requires distinct --price-root and --funding-root "
+            f"when --dataset all (both normalized to {normalize_target_root(args.price_root)!r})."
+        )
     if args.merge_threshold < 0:
         raise ValueError(f"--merge-threshold must be >= 0, got {args.merge_threshold}.")
     if args.chunk_rows <= 0:
         raise ValueError(f"--chunk-rows must be > 0, got {args.chunk_rows}.")
-    if args.pause < 0:
-        raise ValueError(f"--pause must be >= 0, got {args.pause}.")
+    validate_non_negative_finite("--pause", args.pause)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -210,7 +210,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             print(f"Processing USD-M {kind}: {symbol}")
             print(f"{'=' * 60}")
 
-            if symbol in skip_symbols:
+            if symbol.upper() in skip_symbols:
                 print(f"  Skipping {symbol} (--skip-symbols)")
                 skipped_count += 1
                 continue

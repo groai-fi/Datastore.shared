@@ -29,6 +29,8 @@ Required env vars:
     S3_ENDPOINT_URL, S3_BUCKET_NAME, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY
     BINANCE_API_KEY, BINANCE_API_SECRET
 """
+from __future__ import annotations
+
 import argparse
 import os
 import sys
@@ -137,7 +139,7 @@ def main(argv=None):
         print(f"Processing {symbol}")
         print(f"{'=' * 60}")
 
-        if symbol in skip_symbols:
+        if symbol.upper() in skip_symbols:
             print(f"  Skipping {symbol} (--skip-symbols)")
             skipped_count += 1
             continue

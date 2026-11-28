@@ -34,6 +34,10 @@ from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     get_s3_prefix,
     write_parquet_to_s3,
 )
+from groai_fi_datastore_shared.Binance.cli.shared import (
+    validate_non_negative_finite,
+    validate_usdm_kline_target,
+)
 from groai_fi_datastore_shared.Binance.utils import readable_error
 
 
@@ -112,10 +116,10 @@ def run_for_symbol(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> int:
     """Download USD-M klines for one symbol and upload to S3 as Parquet v3."""
+    validate_usdm_kline_target(exchange, price_root, "binance-download-usdm-perp-1m-s3")
     if chunk_rows <= 0:
         raise ValueError(f"chunk_rows must be > 0, got {chunk_rows}")
-    if pause < 0:
-        raise ValueError(f"pause must be >= 0, got {pause}")
+    validate_non_negative_finite("pause", pause)
     if "_1m_" in price_root and tframe != "1m":
         raise ValueError(
             f"Root '{price_root}' is 1m-only (got tframe='{tframe}'). "
@@ -196,8 +200,11 @@ def run(argv: Sequence[str] | None = None) -> None:
     if args.chunk_rows <= 0:
         print(f"Error: --chunk-rows must be > 0, got {args.chunk_rows}.")
         sys.exit(1)
-    if args.pause < 0:
-        print(f"Error: --pause must be >= 0, got {args.pause}.")
+    try:
+        validate_usdm_kline_target(args.exchange, args.price_root, "binance-download-usdm-perp-1m-s3")
+        validate_non_negative_finite("--pause", args.pause)
+    except ValueError as e:
+        print(f"Error: {e}")
         sys.exit(1)
 
     if not args.bucket:

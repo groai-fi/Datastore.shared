@@ -4,8 +4,12 @@ Shared utilities for Binance entry scripts
 from __future__ import annotations
 
 import datetime as dt
+import math
+import posixpath
+import re
 import shutil
 import time
+from pathlib import PurePosixPath
 from typing import Any, Callable
 
 
@@ -31,6 +35,38 @@ _NON_SPOT_ROOTS = frozenset(
     }
 )
 
+_USDM_KLINE_FORBIDDEN_ROOTS = frozenset(
+    {
+        "prices_v3.parquet",
+        "usdm_perp_funding_v3.parquet",
+        "funding_rates_v3.parquet",
+    }
+)
+
+_USDM_FUNDING_FORBIDDEN_ROOTS = frozenset(
+    {
+        "prices_v3.parquet",
+        "usdm_perp_1m_v3.parquet",
+        "usdm_prices_v3.parquet",
+    }
+)
+
+
+def normalize_target_root(root: str) -> str:
+    """Normalize a local or S3 root path for cross-platform, case-insensitive comparison."""
+    cleaned = re.sub(r"/+", "/", str(root).strip().replace("\\", "/"))
+    return posixpath.normpath(cleaned).lower()
+
+
+def _root_parts_lower(root: str) -> set[str]:
+    return {p for p in PurePosixPath(normalize_target_root(root)).parts if p}
+
+
+def validate_non_negative_finite(name: str, value: float) -> None:
+    """Validate that a numeric option is finite and >= 0."""
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a finite number >= 0, got {value}")
+
 
 def validate_spot_only_target(exchange: str, price_root: str, cli_name: str) -> None:
     """Reject USD-M Futures / funding-rate targets passed to Spot-only CLIs."""
@@ -48,6 +84,38 @@ def validate_spot_only_target(exchange: str, price_root: str, cli_name: str) -> 
         raise ValueError(
             f"{cli_name} is Spot-only and cannot target non-Spot dataset root {matched[0]!r}. "
             "Use binance-download-usdm-perp-1m(-s3) or binance-download-usdm-perp-funding(-s3)."
+        )
+
+
+def validate_usdm_kline_target(exchange: str, price_root: str, cli_name: str) -> None:
+    """Reject Spot exchange/roots and funding roots passed to USD-M kline CLIs."""
+    if str(exchange).strip().lower() == "binance":
+        raise ValueError(
+            f"{cli_name} is for USD-M Futures klines (e.g. --exchange BinanceUSDM) "
+            f"and cannot be used with --exchange {exchange!r}. "
+            "Use binance-download-price(-s3) for Spot."
+        )
+    matched = sorted(_root_parts_lower(price_root) & _USDM_KLINE_FORBIDDEN_ROOTS)
+    if matched:
+        raise ValueError(
+            f"{cli_name} is for USD-M Futures klines and cannot target dataset root {matched[0]!r}. "
+            "Use binance-download-price(-s3) for Spot or binance-download-usdm-perp-funding(-s3) for funding rates."
+        )
+
+
+def validate_usdm_funding_target(exchange: str, funding_root: str, cli_name: str) -> None:
+    """Reject Spot exchange/roots and kline roots passed to USD-M funding CLIs."""
+    if str(exchange).strip().lower() == "binance":
+        raise ValueError(
+            f"{cli_name} is for USD-M Futures funding rates (e.g. --exchange BinanceUSDM) "
+            f"and cannot be used with --exchange {exchange!r}. "
+            "Use binance-download-price(-s3) for Spot."
+        )
+    matched = sorted(_root_parts_lower(funding_root) & _USDM_FUNDING_FORBIDDEN_ROOTS)
+    if matched:
+        raise ValueError(
+            f"{cli_name} is for USD-M Futures funding rates and cannot target dataset root {matched[0]!r}. "
+            "Use binance-download-price(-s3) for Spot or binance-download-usdm-perp-1m(-s3) for USD-M klines."
         )
 
 

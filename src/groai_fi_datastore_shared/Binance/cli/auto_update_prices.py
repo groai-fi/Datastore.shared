@@ -7,6 +7,8 @@ Usage (installed CLI):
 Usage (direct):
     python -m groai_fi_datastore_shared.Binance.cli.auto_update_prices --exchange Binance --path /data/...
 """
+from __future__ import annotations
+
 import argparse
 import datetime as dt
 import os
@@ -253,7 +255,7 @@ def main(argv=None):
         print(f"Processing {symbol}")
         print(f"{'='*60}")
 
-        if symbol in skip_symbols:
+        if symbol.upper() in skip_symbols:
             print(f"  Skipping {symbol} (--skip-symbols)")
             skipped_count += 1
             continue
