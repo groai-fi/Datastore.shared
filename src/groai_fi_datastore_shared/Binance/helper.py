@@ -47,7 +47,7 @@ class FileLock:
                     timestamp_str = data.get("timestamp")
                     if timestamp_str:
                         lock_time = datetime.strptime(timestamp_str, '%Y-%m-%d %H:%M:%S')
-                except (json.JSONDecodeError, TypeError):
+                except (json.JSONDecodeError, TypeError, ValueError, AttributeError):
                     # 2. Try Legacy text format
                     if "at " in content:
                         try:
