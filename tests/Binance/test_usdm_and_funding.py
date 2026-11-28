@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -1271,6 +1272,8 @@ class TestMergeParquetS3SchemaPreservation:
             write_parquet_v3_local,
         )
 
+        expected_prefix = f"ignored/exchange={exchange}/symbol={symbol}/"
+
         def fake_list_part_keys(bucket, price_root, ex, sym, exclude=None):
             return [
                 str(p)
@@ -1278,9 +1281,16 @@ class TestMergeParquetS3SchemaPreservation:
                 if p.name != exclude
             ]
 
-        def fake_delete(bucket, keys):
+        def fake_copy(bucket, src_key, dst_key):
+            assert src_key.startswith(expected_prefix)
+            assert dst_key.startswith(expected_prefix)
+            shutil.copy2(symbol_dir / Path(src_key).name, symbol_dir / Path(dst_key).name)
+
+        def fake_delete(bucket, keys, expected_prefix=None):
+            if expected_prefix is not None:
+                assert expected_prefix == f"ignored/exchange={exchange}/symbol={symbol}/"
             for k in keys:
-                Path(k).unlink()
+                (symbol_dir / Path(k).name).unlink()
             return len(keys)
 
         with patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con), \
@@ -1288,14 +1298,17 @@ class TestMergeParquetS3SchemaPreservation:
              patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_prefix", return_value=str(symbol_dir)), \
              patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(symbol_dir / "part.*.parquet")), \
              patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys", side_effect=fake_list_part_keys), \
+             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.copy_s3_object", side_effect=fake_copy), \
              patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.delete_s3_keys", side_effect=fake_delete), \
              patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.write_parquet_to_s3", side_effect=lambda df, p: write_parquet_v3_local(df, Path(p))):
-            return run_for_symbol(
+            ok = run_for_symbol(
                 symbol=symbol,
                 bucket="local-mock",
                 price_root="ignored",
                 exchange=exchange,
             )
+            assert list(symbol_dir.glob(".staging.part.*.parquet")) == []
+            return ok
 
     def test_merge_preserves_usdm_extended_columns(self, tmp_path):
         from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
@@ -1563,6 +1576,9 @@ class TestMergeParquetS3SchemaPreservation:
         write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0, "100.0")]), part1)
         write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0 + 60_000, "101.0")]), part2)
 
+        def fake_copy(_bucket, src_key, dst_key):
+            shutil.copy2(tmp_path / Path(src_key).name, tmp_path / Path(dst_key).name)
+
         mock_delete = MagicMock()
         with (
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
@@ -1571,13 +1587,17 @@ class TestMergeParquetS3SchemaPreservation:
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(tmp_path / "part.*.parquet")),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys", return_value=[str(part1), str(part2)]),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.write_parquet_to_s3", side_effect=lambda df, p: write_parquet_v3_local(df, Path(p))),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.copy_s3_object", side_effect=fake_copy),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_rows_s3", side_effect=[2, 1]),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.delete_s3_keys", mock_delete),
             pytest.raises(RuntimeError, match="validation FAILED"),
         ):
             run_for_symbol("BTCUSDT", "local-mock", "ignored", "BinanceUSDM")
 
-        mock_delete.assert_not_called()
+        # Only best-effort staging cleanup may be attempted; old part keys must never be deleted.
+        for call in mock_delete.call_args_list:
+            deleted_keys = call.args[1]
+            assert all(Path(k).name.startswith(".staging.part.") for k in deleted_keys)
         assert part1.exists()
         assert part2.exists()
 
@@ -1598,7 +1618,17 @@ class TestMergeParquetS3SchemaPreservation:
         write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0, "100.0")]), part1)
         write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0 + 60_000, "101.0")]), part2)
 
-        mock_delete = MagicMock()
+        def fake_copy(_bucket, src_key, dst_key):
+            shutil.copy2(tmp_path / Path(src_key).name, tmp_path / Path(dst_key).name)
+
+        deleted_batches = []
+
+        def fake_delete(_bucket, keys, expected_prefix=None):
+            deleted_batches.append((list(keys), expected_prefix))
+            for k in keys:
+                (tmp_path / Path(k).name).unlink(missing_ok=True)
+            return len(keys)
+
         with (
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=2),
@@ -1606,7 +1636,8 @@ class TestMergeParquetS3SchemaPreservation:
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(tmp_path / "part.*.parquet")),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys", return_value=[str(part1), str(part2)]),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.write_parquet_to_s3", side_effect=lambda df, p: write_parquet_v3_local(df, Path(p))),
-            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.delete_s3_keys", mock_delete),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.copy_s3_object", side_effect=fake_copy),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.delete_s3_keys", side_effect=fake_delete),
         ):
             ok = run_for_symbol(
                 "BTCUSDT", "local-mock", "ignored", "BinanceUSDM", no_delete_parts=True
@@ -1616,7 +1647,10 @@ class TestMergeParquetS3SchemaPreservation:
         merged_file = tmp_path / "part.00000.parquet"
         assert merged_file.exists()
         assert pq.read_table(merged_file).num_rows == 2
-        mock_delete.assert_not_called()
+        assert len(deleted_batches) == 1
+        assert len(deleted_batches[0][0]) == 1
+        assert Path(deleted_batches[0][0][0]).name.startswith(".staging.part.")
+        assert deleted_batches[0][1] == "ignored/exchange=BinanceUSDM/symbol=BTCUSDT/"
         assert part1.exists()
         assert part2.exists()
 
@@ -1724,6 +1758,9 @@ class TestMergeParquetS3SchemaPreservation:
         write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0, "100.0")]), part1)
         write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0 + 60_000, "101.0")]), part2)
 
+        def fake_copy(_bucket, src_key, dst_key):
+            shutil.copy2(tmp_path / Path(src_key).name, tmp_path / Path(dst_key).name)
+
         with (
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=2),
@@ -1731,6 +1768,7 @@ class TestMergeParquetS3SchemaPreservation:
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(tmp_path / "part.*.parquet")),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys", return_value=[str(part1), str(part2)]),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.write_parquet_to_s3", side_effect=lambda df, p: write_parquet_v3_local(df, Path(p))),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.copy_s3_object", side_effect=fake_copy),
             patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.delete_s3_keys", return_value=1),
             pytest.raises(RuntimeError, match="cleanup incomplete"),
         ):
@@ -1739,6 +1777,78 @@ class TestMergeParquetS3SchemaPreservation:
         merged_file = tmp_path / "part.00000.parquet"
         assert merged_file.exists()
         assert pq.read_table(merged_file).num_rows == 2
+
+    def test_merge_staging_validation_failure_preserves_canonical_and_old_parts(self, tmp_path):
+        from groai_fi_datastore_shared.Binance.BinanceFuturesDownloader import (
+            _shape_usdm_klines_df,
+        )
+        from groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3 import (
+            run_for_symbol,
+        )
+        from groai_fi_datastore_shared.Binance.cli.parquet_v3_utils import (
+            write_parquet_v3_local,
+        )
+
+        t0 = 1704067200000
+        canonical = tmp_path / "part.00000.parquet"
+        part1 = tmp_path / "part.1.parquet"
+        write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0, "100.0")]), canonical)
+        write_parquet_v3_local(_shape_usdm_klines_df([_make_kline(t0 + 60_000, "101.0")]), part1)
+        orig_canonical_bytes = canonical.read_bytes()
+
+        # Subcase A: staging date bounds mismatch -> copy_s3_object not called, canonical & part1 untouched
+        mock_copy = MagicMock()
+        deleted_batches = []
+
+        def fake_delete(_bucket, keys, expected_prefix=None):
+            deleted_batches.append((list(keys), expected_prefix))
+            for k in keys:
+                (tmp_path / Path(k).name).unlink(missing_ok=True)
+            return len(keys)
+
+        def write_truncated_staging(df, p):
+            write_parquet_v3_local(df.iloc[:1], Path(p))
+
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=2),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_prefix", return_value=str(tmp_path)),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(tmp_path / "part.*.parquet")),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys", return_value=[str(part1)]),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.write_parquet_to_s3", side_effect=write_truncated_staging),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.copy_s3_object", mock_copy),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.delete_s3_keys", side_effect=fake_delete),
+            pytest.raises(RuntimeError, match="validation FAILED"),
+        ):
+            run_for_symbol("BTCUSDT", "local-mock", "usdm_perp_1m_v3.parquet", "BinanceUSDM")
+
+        mock_copy.assert_not_called()
+        assert canonical.read_bytes() == orig_canonical_bytes
+        assert part1.exists()
+        assert len(deleted_batches) == 1
+        assert Path(deleted_batches[0][0][0]).name.startswith(".staging.part.")
+        assert deleted_batches[0][1] == "usdm_perp_1m_v3.parquet/exchange=BinanceUSDM/symbol=BTCUSDT/"
+        assert list(tmp_path.glob(".staging.part.*.parquet")) == []
+
+        # Subcase B: staging read fails (corrupt staging file) -> copy_s3_object not called, canonical untouched
+        deleted_batches.clear()
+        with (
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.configure_duckdb_s3", side_effect=lambda con: con),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.count_parts_s3", return_value=2),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_prefix", return_value=str(tmp_path)),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.get_s3_glob", return_value=str(tmp_path / "part.*.parquet")),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.list_part_keys", return_value=[str(part1)]),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.write_parquet_to_s3", side_effect=lambda _df, p: Path(p).write_bytes(b"corrupt")),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.copy_s3_object", mock_copy),
+            patch("groai_fi_datastore_shared.Binance.cli.merge_parquet_prices_s3.delete_s3_keys", side_effect=fake_delete),
+            pytest.raises(RuntimeError, match="could not read staging object"),
+        ):
+            run_for_symbol("BTCUSDT", "local-mock", "usdm_perp_1m_v3.parquet", "BinanceUSDM")
+
+        mock_copy.assert_not_called()
+        assert canonical.read_bytes() == orig_canonical_bytes
+        assert part1.exists()
+        assert list(tmp_path.glob(".staging.part.*.parquet")) == []
 
 
 @pytest.mark.integration

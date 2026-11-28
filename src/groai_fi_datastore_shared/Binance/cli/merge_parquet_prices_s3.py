@@ -41,8 +41,11 @@ Required env vars:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import sys
+import time
+from datetime import datetime, timezone
 
 import duckdb
 import pandas as pd
@@ -51,6 +54,7 @@ from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     _sql_ident,
     _sql_quote,
     configure_duckdb_s3,
+    copy_s3_object,
     count_parts_s3,
     count_rows_s3,
     delete_s3_keys,
@@ -62,6 +66,41 @@ from groai_fi_datastore_shared.Binance.cli.s3_utils import (
 from groai_fi_datastore_shared.Binance.utils import readable_error
 
 _PART_ID_REGEX = r"part\.(\d+)\.parquet$"
+
+
+def _normalize_duckdb_dt(val: object) -> datetime | None:
+    """Normalize a DuckDB timestamp/int-ns value to a UTC-aware datetime."""
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.replace(tzinfo=timezone.utc) if val.tzinfo is None else val.astimezone(timezone.utc)
+    return datetime.fromtimestamp(float(val) / 1e9, tz=timezone.utc)
+
+
+def _get_date_bounds_s3(
+    con: duckdb.DuckDBPyConnection,
+    s3_path_or_glob: str,
+) -> tuple[datetime | None, datetime | None]:
+    """Return (MIN(date), MAX(date)) as UTC-aware datetimes across s3_path_or_glob."""
+    row = con.execute(
+        f"SELECT MIN(date), MAX(date) FROM read_parquet({_sql_quote(s3_path_or_glob)}, union_by_name=true)"
+    ).fetchone()
+    if not row:
+        return None, None
+    return _normalize_duckdb_dt(row[0]), _normalize_duckdb_dt(row[1])
+
+
+def _get_count_and_bounds_s3(
+    con: duckdb.DuckDBPyConnection,
+    s3_path_or_glob: str,
+) -> tuple[int, datetime | None, datetime | None]:
+    """Return (COUNT(*), MIN(date), MAX(date)) for staging validation."""
+    row = con.execute(
+        f"SELECT COUNT(*), MIN(date), MAX(date) FROM read_parquet({_sql_quote(s3_path_or_glob)}, union_by_name=true)"
+    ).fetchone()
+    if not row:
+        return 0, None, None
+    return int(row[0]), _normalize_duckdb_dt(row[1]), _normalize_duckdb_dt(row[2])
 
 # ── Argument parsing ─────────────────────────────────────────────────────────
 
@@ -116,6 +155,12 @@ def _run_merge(
     s3_prefix   = get_s3_prefix(bucket, price_root, exchange, symbol)
     s3_glob     = get_s3_glob(bucket, price_root, exchange, symbol)
     merged_path = f"{s3_prefix}/part.00000.parquet"
+    key_prefix = f"{price_root}/exchange={exchange}/symbol={symbol}/"
+    canonical_key = f"{key_prefix}part.00000.parquet"
+    ts_ms = int(time.time() * 1000)
+    staging_filename = f".staging.part.{ts_ms}.parquet"
+    staging_key = f"{key_prefix}{staging_filename}"
+    staging_path = f"{s3_prefix}/{staging_filename}"
 
     # ── Step 1: Count pre-merge rows ─────────────────────────────────────────
     part_count = count_parts_s3(bucket, price_root, exchange, symbol)
@@ -135,7 +180,7 @@ def _run_merge(
     print(f"  [{symbol}] Found {len(old_keys)} part files to consolidate")
 
     # ── Step 2: Write merged file via PyArrow (price_parquet_v3 compliance) ────
-    print(f"  [{symbol}] Writing merged file → {merged_path}")
+    print(f"  [{symbol}] Writing staging file → {staging_path}")
 
     # Read via DuckDB (fast parallel S3 reads, dedup logic).
     # Preserve all non-Hive columns dynamically so Spot, USD-M extended klines,
@@ -150,6 +195,7 @@ def _run_merge(
         raise RuntimeError(
             f"Cannot merge {symbol}: required 'date' column missing in {s3_glob} (found: {select_cols})"
         )
+    pre_min, pre_max = _get_date_bounds_s3(con, s3_glob)
     cols_sql = ", ".join(_sql_ident(col) for col in select_cols)
     merged_df = con.execute(f"""
         SELECT {cols_sql}
@@ -181,15 +227,39 @@ def _run_merge(
             "Old parts and part.00000.parquet were NOT modified."
         )
 
-    # Write via PyArrow — ensures date-as-index (UTC us) + yymm dict-encoded
-    write_parquet_to_s3(merged_df, merged_path)
-    print(f"  [{symbol}] Merged file written")
+    # Write via PyArrow to non-globbed staging object (.staging.part.<ts_ms>.parquet)
+    write_parquet_to_s3(merged_df, staging_path)
+    print(f"  [{symbol}] Staging file written")
 
-    # ── Step 3: Validate row count ────────────────────────────────────────────
+    # ── Step 3: Validate staging object, promote, and re-verify canonical ────
+    try:
+        staging_count, staging_min, staging_max = _get_count_and_bounds_s3(con, staging_path)
+    except Exception as exc:
+        with contextlib.suppress(Exception):
+            delete_s3_keys(bucket, [staging_key], expected_prefix=key_prefix)
+        raise RuntimeError(
+            f"Merge validation FAILED for {symbol}: could not read staging object {staging_filename}: {exc}. "
+            "part.00000.parquet and old parts were NOT modified."
+        ) from exc
+
+    if staging_count != pre_count or (staging_min, staging_max) != (pre_min, pre_max):
+        with contextlib.suppress(Exception):
+            delete_s3_keys(bucket, [staging_key], expected_prefix=key_prefix)
+        raise RuntimeError(
+            f"Merge validation FAILED for {symbol}: "
+            f"staging_count={staging_count} (expected {pre_count}), "
+            f"staging_bounds=({staging_min}, {staging_max}) (expected ({pre_min}, {pre_max})). "
+            "part.00000.parquet and old parts were NOT modified."
+        )
+
+    copy_s3_object(bucket, staging_key, canonical_key)
+
     post_count = count_rows_s3(con, merged_path, raise_on_error=True)
     print(f"  [{symbol}] Post-merge row count: {post_count}")
 
     if post_count != pre_count:
+        with contextlib.suppress(Exception):
+            delete_s3_keys(bucket, [staging_key], expected_prefix=key_prefix)
         raise RuntimeError(
             f"Merge validation FAILED for {symbol}: "
             f"pre_count={pre_count}, post_count={post_count}. "
@@ -197,21 +267,20 @@ def _run_merge(
         )
     print(f"  [{symbol}] Row count validation passed ✅ ({post_count} rows)")
 
-    # ── Step 4: Delete old parts ──────────────────────────────────────────────
+    # ── Step 4: Delete staging and (unless --no-delete-parts) old parts ──────
+    keys_to_delete = [staging_key] if no_delete_parts else [*old_keys, staging_key]
+    deleted = delete_s3_keys(bucket, keys_to_delete, expected_prefix=key_prefix)
+    if deleted != len(keys_to_delete):
+        raise RuntimeError(
+            f"Merge cleanup incomplete for {symbol}: deleted {deleted}/{len(keys_to_delete)} object(s). "
+            f"part.00000.parquet is intact; inspect {s3_prefix}."
+        )
     if no_delete_parts:
-        print(f"  [{symbol}] --no-delete-parts set: skipping deletion")
-        return True
-
-    if old_keys:
-        deleted = delete_s3_keys(bucket, old_keys)
-        if deleted != len(old_keys):
-            raise RuntimeError(
-                f"Merge cleanup incomplete for {symbol}: deleted {deleted}/{len(old_keys)} old part files. "
-                f"part.00000.parquet is intact; inspect {s3_prefix}."
-            )
-        print(f"  [{symbol}] Deleted {deleted} old part files ✅")
+        print(f"  [{symbol}] --no-delete-parts set: cleaned up staging and kept {len(old_keys)} old part(s)")
+    elif old_keys:
+        print(f"  [{symbol}] Deleted {len(old_keys)} old part file(s) and staging ✅")
     else:
-        print(f"  [{symbol}] No old parts to delete (was already a single merged file)")
+        print(f"  [{symbol}] Cleaned up staging (was already a single merged file)")
 
     return True
 

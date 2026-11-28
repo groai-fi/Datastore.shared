@@ -46,8 +46,10 @@ Required env vars
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import sys
+import time
 
 import duckdb
 import pandas as pd
@@ -55,11 +57,14 @@ import pandas as pd
 from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     _sql_quote,
     configure_duckdb_s3,
+    copy_s3_object,
     count_rows_s3,
     delete_s3_keys,
     get_s3_glob,
     get_s3_prefix,
     list_part_keys,
+    validate_s3_root,
+    validate_s3_segment,
     write_parquet_to_s3,
 )
 from groai_fi_datastore_shared.Binance.cli.shared import validate_spot_only_target
@@ -128,9 +133,26 @@ def run_for_symbol(
     Raises RuntimeError if post-write validation fails.
     """
     validate_spot_only_target(exchange, price_root, "binance-backfill-fix-s3")
+    validate_s3_root(price_root)
+    validate_s3_segment(exchange, "exchange")
+    validate_s3_segment(symbol, "symbol")
     s3_prefix   = get_s3_prefix(bucket, price_root, exchange, symbol)
     s3_glob     = get_s3_glob(bucket, price_root, exchange, symbol)
     merged_path = f"{s3_prefix}/part.00000.parquet"
+    key_prefix = f"{price_root}/exchange={exchange}/symbol={symbol}/"
+    canonical_key = f"{key_prefix}part.00000.parquet"
+    ts_ms = int(time.time() * 1000)
+    staging_filename = f".staging.part.{ts_ms}.parquet"
+    staging_key = f"{key_prefix}{staging_filename}"
+    staging_path = f"{s3_prefix}/{staging_filename}"
+
+    # Snapshot old_keys BEFORE reading/counting/writing so concurrently uploaded
+    # parts are never deleted without having been included in the backfill.
+    old_keys = (
+        []
+        if dry_run
+        else list_part_keys(bucket, price_root, exchange, symbol, exclude="part.00000.parquet")
+    )
 
     # ── Step 1: Count unique dates (dedup-aware pre-count) ────────────────────
     try:
@@ -175,15 +197,47 @@ def run_for_symbol(
     merged_df["date"] = pd.to_datetime(merged_df["date"], utc=True)
     merged_df = merged_df.set_index("date")
 
-    # ── Step 3: Write spec-compliant part.00000.parquet ─────────────────────
-    print(f"  [{symbol}] Writing {len(merged_df)} rows → {merged_path}")
-    write_parquet_to_s3(merged_df, merged_path)
+    if len(merged_df) != pre_dedup_count:
+        raise RuntimeError(
+            f"Backfill validation FAILED for {symbol} before write: "
+            f"expected {pre_dedup_count} unique rows, got {len(merged_df)}. "
+            "Old parts and part.00000.parquet were NOT modified."
+        )
 
-    # ── Step 4: Validate row count ────────────────────────────────────────────
-    post_count = count_rows_s3(con, merged_path)
+    # ── Step 3: Write spec-compliant staging object ──────────────────────────
+    print(f"  [{symbol}] Writing {len(merged_df)} rows → {staging_path}")
+    write_parquet_to_s3(merged_df, staging_path)
+
+    # ── Step 4: Validate staging object, promote, and re-verify canonical ───
+    try:
+        staging_count = count_rows_s3(con, staging_path, raise_on_error=True)
+    except Exception as exc:
+        with contextlib.suppress(Exception):
+            delete_s3_keys(bucket, [staging_key], expected_prefix=key_prefix)
+        raise RuntimeError(
+            f"Backfill validation FAILED for {symbol}: could not read staging object {staging_filename}: {exc}. "
+            "Old parts and part.00000.parquet were NOT modified."
+        ) from exc
+
+    if staging_count != pre_dedup_count:
+        with contextlib.suppress(Exception):
+            delete_s3_keys(bucket, [staging_key], expected_prefix=key_prefix)
+        raise RuntimeError(
+            f"Backfill validation FAILED for {symbol}: "
+            f"expected {pre_dedup_count} unique rows, "
+            f"got {staging_count} in staging file {staging_filename}. "
+            "Old parts and part.00000.parquet were NOT modified."
+        )
+
+    copy_s3_object(bucket, staging_key, canonical_key)
+
+    # ── Re-verify promoted part.00000.parquet ─────────────────────────────────
+    post_count = count_rows_s3(con, merged_path, raise_on_error=True)
     print(f"  [{symbol}] Post-write row count: {post_count}")
 
     if post_count != pre_dedup_count:
+        with contextlib.suppress(Exception):
+            delete_s3_keys(bucket, [staging_key], expected_prefix=key_prefix)
         raise RuntimeError(
             f"Backfill validation FAILED for {symbol}: "
             f"expected {pre_dedup_count} unique rows, "
@@ -192,18 +246,21 @@ def run_for_symbol(
         )
     print(f"  [{symbol}] Validation passed ✅ ({post_count} rows)")
 
-    # ── Step 5: Delete old parts (everything except the new part.00000) ───────
+    # ── Step 5: Delete staging and (unless --no-delete) snapshotted old parts ─
+    keys_to_delete = [staging_key] if no_delete else [*old_keys, staging_key]
+    deleted = delete_s3_keys(bucket, keys_to_delete, expected_prefix=key_prefix)
+    if deleted != len(keys_to_delete):
+        raise RuntimeError(
+            f"Backfill cleanup incomplete for {symbol}: "
+            f"deleted {deleted}/{len(keys_to_delete)} objects. "
+            f"part.00000.parquet is intact; inspect {s3_prefix}."
+        )
     if no_delete:
-        print(f"  [{symbol}] --no-delete set: skipping deletion of old parts")
-        return True
-
-    old_keys = list_part_keys(bucket, price_root, exchange, symbol,
-                               exclude="part.00000.parquet")
-    if old_keys:
-        deleted = delete_s3_keys(bucket, old_keys)
-        print(f"  [{symbol}] Deleted {deleted} old part file(s) ✅")
+        print(f"  [{symbol}] --no-delete set: cleaned up staging and skipped deletion of {len(old_keys)} old part(s)")
+    elif old_keys:
+        print(f"  [{symbol}] Deleted {len(old_keys)} old part file(s) and staging ✅")
     else:
-        print(f"  [{symbol}] No old parts to delete (already a single file)")
+        print(f"  [{symbol}] Cleaned up staging (already a single file)")
 
     return True
 
@@ -215,6 +272,10 @@ def run(argv=None):
     args = parse_arguments(argv)
     try:
         validate_spot_only_target(args.exchange, args.price_root, "binance-backfill-fix-s3")
+        validate_s3_root(args.price_root)
+        validate_s3_segment(args.exchange, "exchange")
+        for sym in args.symbols:
+            validate_s3_segment(sym, "symbol")
     except ValueError as e:
         print(f"Error: {e}")
         sys.exit(1)
