@@ -1,6 +1,6 @@
 # Binance CLI Entry Scripts (`groai_fi_datastore_shared.Binance.cli`)
 
-This directory contains all installed CLI entry-point scripts and shared local/S3 helpers for `groai-fi-datastore-shared` (`v0.3.1`). All scripts use absolute `groai_fi_datastore_shared.*` imports and require no local path hacks or file loggers.
+This directory contains all installed CLI entry-point scripts and shared local/S3 helpers for `groai-fi-datastore-shared` (`v0.3.2`). All scripts use absolute `groai_fi_datastore_shared.*` imports and require no local path hacks or file loggers.
 
 ---
 

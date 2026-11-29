@@ -28,6 +28,8 @@ Operational safety and correctness invariants for all Binance downloaders, S3 ut
 - Never commit `.env`, `.env.*` (only `.env.example`), credentials, or live bucket names in `src/`, `tests/`, or docstrings.
 - Remember that files already tracked in Git ignore `.gitignore` until explicitly untracked (`git rm --cached`).
 
-## 6. Downstream Consumer Contract (`price-oracle-lf` & Docs Sync)
-- Before changing signatures, defaults, or return semantics of `download_price_binance_s3.run_for_symbol`, `merge_parquet_prices_s3.run_for_symbol`, `s3_utils.list_s3_symbols`, or `s3_utils.count_parts_s3`, inspect `../price-oracle-lf/service/sync.py` so the Railway cron caller remains compatible.
+## 6. Downstream Consumer Contract & Release Sync (`price-oracle-lf`)
+- Before changing signatures, defaults, or return semantics of `download_price_binance_s3.run_for_symbol`, `merge_parquet_prices_s3.run_for_symbol`, `auto_update_usdm_s3.main`, `s3_utils.list_s3_symbols`, or `s3_utils.count_parts_s3`, inspect `../price-oracle-lf/service/sync.py` and `../price-oracle-lf/service/usdm_sync.py` so the Railway cron callers remain compatible.
 - Whenever adding or renaming CLIs, flags, or S3 roots, update `Binance/cli/__init__.py`, `README.md`, `PRICE_PARQUET_V3_SPEC.md`, and `Binance/cli/README.md` (verified by `tests/Binance/test_cli_exports_and_docs.py`).
+- **Check cross-repo version parity after production changes**: Whenever production fixes, downloader/S3 guardrails, or CLI/schema features land on `Datastore.shared` `main`, compare `Datastore.shared` `pyproject.toml` (`main`), PyPI latest (`groai-fi-datastore-shared`), and `../price-oracle-lf/uv.lock`.
+- **Keep `price-oracle-lf` synced on new releases**: When `Datastore.shared` `main` is ahead of PyPI or `../price-oracle-lf/uv.lock`, surface the drift explicitly and follow `.agents/skills/release-datastore-shared/SKILL.md` to cut a PyPI release and coordinate upgrading `../price-oracle-lf` (via `../price-oracle-lf/.agents/skills/release-price-oracle-lf/SKILL.md`) so the Railway Spot & USD-M crons stay closely synced.

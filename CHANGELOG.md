@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.2 (2026-11-29)
+- **DuckDB USD-M `1m` + Summed-Funding Resampler (`#12`, `#14`)**:
+  - Added `cli/usdm_resample.py` (`binance-resample-usdm` CLI, `resample_usdm`, `detect_missing_bar_gaps`, `export_kf3d_csv`) to resample `usdm_perp_1m_v3.parquet` and `usdm_perp_funding_v3.parquet` (S3 or local) into aligned `15m`, `1h`, `4h`, or `1d` bars with `SUM(funding_rate)`, `fundingTime` jitter snapping, and explicit gap reporting.
+  - Guarded `--fail-on-gaps` before `--output-csv` creation/overwrite, aligned S3 `require_funding=False` zero-funding fallback via `count_parts_s3`, and tightened gap detection to flag `source_1m_count != expected_1m_per_bar` (`#14`).
+- **Spot `1m` Unclosed Candle Protection (`#13`)**:
+  - Updated `BinanceMarketDataDownloader.py` and `cli/download_price_binance_s3.py` to use UTC `datetime.now`, remove the `+1m` overshoot, clamp batch `endTime` to `to_millis`, advance multi-batch cursors by `+1ms`, and drop unclosed current-minute candles when `include_unclosed=False` (`int(k[6]) < to_millis`).
+- **Release & Cross-Repo Sync Operations**:
+  - Added `release-datastore-shared` and `s3-usdm-operations` agent skills and added the cross-repo `price-oracle-lf` version-sync guardrail in `.agents/rules/data-pipeline-and-s3-guardrails.md` and `AGENTS.md`.
+
 ## v0.3.1 (2026-11-28)
 - **USD-M & Spot Delisting / Target Isolation & Input Validation**:
   - Restricted `get_active_usdm_symbols` to `contract_type="PERPETUAL"` by default so quarterly delivery contracts (`CURRENT_QUARTER`, `NEXT_QUARTER`) are excluded (`#3`).

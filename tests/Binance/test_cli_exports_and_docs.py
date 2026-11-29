@@ -64,7 +64,7 @@ def test_pyproject_fallback_parser_matches_expected_structure() -> None:
     parsed = _parse_pyproject_fallback(PYPROJECT_PATH.read_text(encoding="utf-8"))
     project = parsed["project"]
     assert isinstance(project, dict)
-    assert project["version"] == "0.3.1"
+    assert project["version"] == "0.3.2"
     scripts = project["scripts"]
     assert isinstance(scripts, dict)
     assert len(scripts) == 17
@@ -143,11 +143,12 @@ def test_changelog_documents_v030_and_wave1() -> None:
 
     project = _load_pyproject()["project"]
     assert isinstance(project, dict)
-    assert groai_fi_datastore_shared.__version__ == project["version"] == "0.3.1"
+    assert groai_fi_datastore_shared.__version__ == project["version"] == "0.3.2"
 
     changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## v0.3.0" in changelog
     assert "## v0.3.1 (2026-11-28)" in changelog
+    assert "## v0.3.2 (2026-11-29)" in changelog
 
     required_tokens = (
         "binance-download-usdm-perp-1m",
