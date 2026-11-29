@@ -47,6 +47,7 @@ from groai_fi_datastore_shared.Binance.cli.s3_utils import (
     _sql_quote,
     _validate_bucket,
     configure_duckdb_s3,
+    count_parts_s3,
     get_s3_glob,
     validate_s3_root,
     validate_s3_segment,
@@ -368,7 +369,7 @@ def detect_missing_bar_gaps(
     Compare observed resampled bars against the expected UTC bar grid.
 
     Detects both completely absent bars (grouped into contiguous ``MissingBarGap``
-    runs) and partially populated bars whose ``source_1m_count`` is less than the
+    runs) and anomalous bars whose ``source_1m_count`` does not match the
     expected 1m candle count for ``timeframe``.
     """
     start_dt, end_dt, first_open_ms, last_close_ms = validate_utc_window(
@@ -434,7 +435,7 @@ def detect_missing_bar_gaps(
 
     incomplete_close: list[int] = []
     if "source_1m_count" in df.columns and not df.empty:
-        incomplete_mask = df["source_1m_count"].astype("int64") < expected_1m_per_bar
+        incomplete_mask = df["source_1m_count"].astype("int64") != expected_1m_per_bar
         incomplete_close = sorted(int(ts) for ts in df.loc[incomplete_mask, "close_ts_ms"].tolist())
 
     return GapReport(
@@ -698,7 +699,10 @@ def resample_usdm(
         kline_glob = get_s3_glob(bucket, kline_root_str, exchange, symbol)
         if funding_root_str is not None:
             validate_s3_root(funding_root_str)
-            funding_glob = get_s3_glob(bucket, funding_root_str, exchange, symbol)
+            if not require_funding and count_parts_s3(bucket, funding_root_str, exchange, symbol) == 0:
+                funding_glob = None
+            else:
+                funding_glob = get_s3_glob(bucket, funding_root_str, exchange, symbol)
         else:
             funding_glob = None
         source = "s3"
@@ -950,6 +954,10 @@ def run(argv: Sequence[str] | None = None) -> None:
         )
         print(f"  Incomplete bars (close_ts_ms): {preview}{suffix}")
 
+    if args.fail_on_gaps and report.has_gaps:
+        print("Error: Missing or incomplete bars detected (--fail-on-gaps).")
+        sys.exit(1)
+
     if args.output_csv is not None:
         try:
             if args.format == "kf3d":
@@ -961,10 +969,6 @@ def run(argv: Sequence[str] | None = None) -> None:
             err = readable_error(exc, __file__)
             print(f"Error: Failed to write CSV {args.output_csv}: {err}")
             sys.exit(1)
-
-    if args.fail_on_gaps and report.has_gaps:
-        print("Error: Missing or incomplete bars detected (--fail-on-gaps).")
-        sys.exit(1)
 
     sys.exit(0)
 

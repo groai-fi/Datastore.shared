@@ -257,6 +257,20 @@ class TestValidationFailFast:
                 funding_root=funding_root,
             )
 
+        # Local mode with require_funding=False falls back to 0.0 funding when dir is missing
+        res_no_fund = resample_usdm(
+            "BTCUSDT",
+            "1h",
+            t0,
+            t1,
+            kline_root=kline_root,
+            funding_root=funding_root,
+            require_funding=False,
+        )
+        assert len(res_no_fund.df) == 1
+        assert res_no_fund.df["funding_rate"].tolist() == [0.0]
+        assert res_no_fund.df["funding_events"].tolist() == [0]
+
 
 # ── OHLCV + extended USD-M aggregation across 15m / 1h / 4h / 1d ─────────────
 
@@ -694,6 +708,30 @@ class TestWindowClippingAndGaps:
         assert len(res.gap_report.gaps) == 1
         assert res.gap_report.gaps[0].missing_bars == 4
 
+    def test_detect_missing_bar_gaps_flags_extra_source_1m_count(self) -> None:
+        t0 = datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc)
+        t1 = t0 + timedelta(hours=2)
+        bar0_close = 1735689600000 + 3_600_000
+        bar1_close = bar0_close + 3_600_000
+        df = pd.DataFrame(
+            {
+                "close_ts_ms": [bar0_close, bar1_close],
+                "source_1m_count": [60, 61],
+            }
+        )
+
+        report = detect_missing_bar_gaps(
+            df,
+            symbol="BTCUSDT",
+            timeframe="1h",
+            start_utc=t0,
+            end_utc=t1,
+        )
+        assert report.has_gaps is True
+        assert report.missing_bar_count == 0
+        assert report.incomplete_bar_count == 1
+        assert report.incomplete_close_ts_ms == (bar1_close,)
+
 
 # ── kf3d CSV export & CLI tests ──────────────────────────────────────────────
 
@@ -847,6 +885,113 @@ class TestCsvExportAndCli:
         assert exc_bad.value.code == 1
         assert "Unsupported timeframe" in capsys.readouterr().out
 
+    def test_cli_fail_on_gaps_does_not_write_or_overwrite_output_csv(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        t0 = datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc)
+        kline_root, funding_root = _write_dataset(
+            tmp_path,
+            "BTCUSDT",
+            {"part.00000.parquet": _make_1m_kline_df(t0, 120, skip_minutes=set(range(60, 120)))},
+            {
+                "part.00000.parquet": _make_funding_df(
+                    [(datetime(2025, 1, 1, 1, 0, 0, tzinfo=timezone.utc), 0.0001, 93_500.0)]
+                )
+            },
+        )
+
+        # Case A: new target CSV must NOT be created when --fail-on-gaps exits 1
+        blocked_csv = tmp_path / "blocked_candles.csv"
+        with pytest.raises(SystemExit) as exc_blocked:
+            run(
+                [
+                    "--symbol",
+                    "BTCUSDT",
+                    "--timeframe",
+                    "1h",
+                    "--start-utc",
+                    "2025-01-01T00:00:00Z",
+                    "--end-utc",
+                    "2025-01-01T02:00:00Z",
+                    "--kline-root",
+                    str(kline_root),
+                    "--funding-root",
+                    str(funding_root),
+                    "--output-csv",
+                    str(blocked_csv),
+                    "--fail-on-gaps",
+                ]
+            )
+        assert exc_blocked.value.code == 1
+        out_blocked = capsys.readouterr().out
+        assert "--fail-on-gaps" in out_blocked
+        assert "Wrote" not in out_blocked
+        assert not blocked_csv.exists()
+
+        # Case B: pre-existing CSV must NOT be overwritten when --fail-on-gaps exits 1
+        existing_csv = tmp_path / "existing_candles.csv"
+        existing_csv.write_text("sentinel\n", encoding="utf-8")
+        with pytest.raises(SystemExit) as exc_existing:
+            run(
+                [
+                    "--symbol",
+                    "BTCUSDT",
+                    "--timeframe",
+                    "1h",
+                    "--start-utc",
+                    "2025-01-01T00:00:00Z",
+                    "--end-utc",
+                    "2025-01-01T02:00:00Z",
+                    "--kline-root",
+                    str(kline_root),
+                    "--funding-root",
+                    str(funding_root),
+                    "--output-csv",
+                    str(existing_csv),
+                    "--fail-on-gaps",
+                ]
+            )
+        assert exc_existing.value.code == 1
+        capsys.readouterr()
+        assert existing_csv.read_text(encoding="utf-8") == "sentinel\n"
+
+        # Case C: complete data with --fail-on-gaps writes CSV and exits 0
+        clean_kline_root, clean_funding_root = _write_dataset(
+            tmp_path / "clean",
+            "BTCUSDT",
+            {"part.00000.parquet": _make_1m_kline_df(t0, 120)},
+            {
+                "part.00000.parquet": _make_funding_df(
+                    [(datetime(2025, 1, 1, 1, 0, 0, tzinfo=timezone.utc), 0.0001, 93_500.0)]
+                )
+            },
+        )
+        clean_csv = tmp_path / "clean_candles.csv"
+        with pytest.raises(SystemExit) as exc_clean:
+            run(
+                [
+                    "--symbol",
+                    "BTCUSDT",
+                    "--timeframe",
+                    "1h",
+                    "--start-utc",
+                    "2025-01-01T00:00:00Z",
+                    "--end-utc",
+                    "2025-01-01T02:00:00Z",
+                    "--kline-root",
+                    str(clean_kline_root),
+                    "--funding-root",
+                    str(clean_funding_root),
+                    "--output-csv",
+                    str(clean_csv),
+                    "--fail-on-gaps",
+                ]
+            )
+        assert exc_clean.value.code == 0
+        capsys.readouterr()
+        assert clean_csv.exists()
+        assert len(pd.read_csv(clean_csv)) == 2
+
 
 # ── Mocked S3 routing tests (zero live S3 network I/O) ───────────────────────
 
@@ -969,3 +1114,113 @@ class TestMockedS3Routing:
                     t0 + timedelta(hours=1),
                     bucket="mock-bucket",
                 )
+
+    def test_s3_require_funding_false_falls_back_when_no_funding_parts(self, tmp_path: Path) -> None:
+        t0 = datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc)
+        kline_root, _ = _write_dataset(
+            tmp_path,
+            "NEWCOINUSDT",
+            {"part.00000.parquet": _make_1m_kline_df(t0, 60)},
+            funding_parts=None,
+        )
+        local_kline_glob = str(
+            kline_root / "exchange=BinanceUSDM" / "symbol=NEWCOINUSDT" / "part.*.parquet"
+        )
+
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.usdm_resample.configure_duckdb_s3",
+                side_effect=lambda c: c,
+            ),
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.usdm_resample.count_parts_s3",
+                return_value=0,
+            ) as mock_count_parts,
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.usdm_resample.get_s3_glob",
+                return_value=local_kline_glob,
+            ) as mock_get_glob,
+        ):
+            res = resample_usdm(
+                "NEWCOINUSDT",
+                "1h",
+                t0,
+                t0 + timedelta(hours=1),
+                bucket="mock-bucket",
+                require_funding=False,
+            )
+
+        mock_count_parts.assert_called_once_with(
+            "mock-bucket", "usdm_perp_funding_v3.parquet", "BinanceUSDM", "NEWCOINUSDT"
+        )
+        mock_get_glob.assert_called_once_with(
+            "mock-bucket", "usdm_perp_1m_v3.parquet", "BinanceUSDM", "NEWCOINUSDT"
+        )
+        assert res.source == "s3"
+        assert len(res.df) == 1
+        assert res.df["funding_rate"].tolist() == [0.0]
+        assert res.df["funding_events"].tolist() == [0]
+
+    def test_s3_require_funding_false_reads_funding_when_parts_exist(self, tmp_path: Path) -> None:
+        t0 = datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc)
+        kline_root, funding_root = _write_dataset(
+            tmp_path,
+            "SOLUSDT",
+            {"part.00000.parquet": _make_1m_kline_df(t0, 60)},
+            {
+                "part.00000.parquet": _make_funding_df(
+                    [(datetime(2025, 1, 1, 1, 0, 1, tzinfo=timezone.utc), 0.0003, 190.0)]
+                )
+            },
+        )
+
+        def _redirect_glob(bucket: str, root: str, exchange: str, symbol: str) -> str:
+            local_root = kline_root if "1m" in root else funding_root
+            return str(local_root / f"exchange={exchange}" / f"symbol={symbol}" / "part.*.parquet")
+
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.usdm_resample.configure_duckdb_s3",
+                side_effect=lambda c: c,
+            ),
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.usdm_resample.count_parts_s3",
+                return_value=1,
+            ) as mock_count_parts,
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.usdm_resample.get_s3_glob",
+                side_effect=_redirect_glob,
+            ),
+        ):
+            res = resample_usdm(
+                "SOLUSDT",
+                "1h",
+                t0,
+                t0 + timedelta(hours=1),
+                bucket="mock-bucket",
+                require_funding=False,
+            )
+
+        mock_count_parts.assert_called_once_with(
+            "mock-bucket", "usdm_perp_funding_v3.parquet", "BinanceUSDM", "SOLUSDT"
+        )
+        assert res.df.iloc[0]["funding_rate"] == pytest.approx(0.0003, abs=1e-12)
+        assert int(res.df.iloc[0]["funding_events"]) == 1
+
+    def test_s3_require_funding_false_propagates_s3_errors(self) -> None:
+        t0 = datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc)
+        with (
+            patch(
+                "groai_fi_datastore_shared.Binance.cli.usdm_resample.count_parts_s3",
+                side_effect=RuntimeError("S3 timeout"),
+            ),
+            pytest.raises(RuntimeError, match="S3 timeout"),
+        ):
+            resample_usdm(
+                "BTCUSDT",
+                "1h",
+                t0,
+                t0 + timedelta(hours=1),
+                bucket="mock-bucket",
+                require_funding=False,
+            )
