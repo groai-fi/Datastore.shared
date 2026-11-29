@@ -29,6 +29,7 @@ import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 import duckdb
 import pandas as pd
@@ -133,6 +134,9 @@ def run_for_symbol(
     price_root: str,
     start_date_fallback: datetime,
     exchange: str,
+    *,
+    now: Optional[datetime] = None,
+    include_unclosed: bool = False,
 ) -> int:
     """
     Download price data for one symbol and upload it to S3 as a new
@@ -163,13 +167,17 @@ def run_for_symbol(
         start = existing_max + timedelta(minutes=1)
         print(f"  [{symbol}] Resuming from S3 MAX(date): {existing_max} → start: {start}")
 
-    now = datetime.now(tz=timezone.utc) + timedelta(minutes=1)
-    if start >= now:
+    end_dt = (
+        datetime.now(tz=timezone.utc)
+        if now is None
+        else (now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc))
+    )
+    if start >= end_dt:
         print(f"  [{symbol}] Already up to date")
         return 0
 
     from_date_str = start.strftime(schema.datetimefmt)
-    to_date_str   = now.strftime(schema.datetimefmt)
+    to_date_str   = end_dt.strftime(schema.datetimefmt)
 
     print(f"  [{symbol}] Downloading {from_date_str} → {to_date_str}")
 
@@ -184,6 +192,7 @@ def run_for_symbol(
         to_date=to_date_str,
         logger=_null_logger,
         step=8,
+        include_unclosed=include_unclosed,
     )
 
     if df is None or df.empty:

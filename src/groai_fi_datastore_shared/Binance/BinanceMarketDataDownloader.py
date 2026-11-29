@@ -150,7 +150,8 @@ def download_data_from_binance(symbol, kline_tframe, from_date, to_date, step=1,
 
 
 def download_data_from_binance_1minute(symbol, kline_tframe, from_date, to_date, logger,
-                                       step=8, pause=-1, worker_id=None, progress_cb=None):
+                                       step=8, pause=-1, worker_id=None, progress_cb=None,
+                                       include_unclosed=False):
     """
 
     :param logger:
@@ -158,53 +159,48 @@ def download_data_from_binance_1minute(symbol, kline_tframe, from_date, to_date,
     :param from_date:
     :param to_date:
     :param kline_tframe:
-    :param step: step in number of days. Download data in batches of days given by 'step'
+    :param step: step in number of hours. Download data in batches of hours given by 'step'
     :param pause: pause seconds before downloading next batch.
         if pause == -1 --> random sleep(2,5)
         if pause == 0 --> no sleep
         if pause == num--> sleep for num of seconds
     :param progress_cb:
     :param worker_id:
+    :param include_unclosed: if False (default), exclude candles whose close_time >= to_date
     :return:
     """
+    if step <= 0:
+        raise ValueError(f"step must be > 0, got {step}")
 
     logger.info('[API] Start downloading {}'.format('Binance_{0}'.format(symbol)))
 
     # accept string ONLY and format to 'schema.datetimefmt' to make sure everything is correct
-    from_date_obj = datetime.strptime(from_date, schema.datetimefmt)
-    step_date_obj = from_date_obj + timedelta(hours=step)
-    step_date = step_date_obj.strftime(schema.datetimefmt)
-
     from_millis = helper.to_unixmillis_datetime(from_date)
     to_millis = helper.to_unixmillis_datetime(to_date)
-    step_millis = helper.to_unixmillis_datetime(step_date)
 
     count = 0
     price_list = pd.DataFrame([], columns=schema.binance_columns)
     price_list = price_list.astype(dtype=schema.binance_columns_type)
 
+    if from_millis >= to_millis:
+        return price_list
+
     original_from_millis = from_millis
     original_to_millis = to_millis
+    step_millis_delta = int(timedelta(hours=step).total_seconds() * 1000)
+    frames = []
     logger.info(f'[API] download_data_from_binance_1minute download range: {from_date} ~ {to_date}')
 
-    while True:
-        # progress
-        progress = (step_millis - original_from_millis) / (original_to_millis - original_from_millis)
-        if progress_cb and worker_id:
-            progress_cb((worker_id, int(progress * 100)))
-
-        if progress == 1:
-            return price_list
-
-        # start
+    while from_millis < to_millis:
+        batch_end_millis = min(from_millis + step_millis_delta, to_millis)
         from_millis_str = str(from_millis)
-        step_millis_str = str(step_millis)
+        step_millis_str = str(batch_end_millis)
 
         # download data
         klines = _get_client().get_klines(symbol=symbol,
                                           interval=kline_tframe,
                                           startTime=from_millis,
-                                          endTime=step_millis)
+                                          endTime=batch_end_millis)
         if type(klines) is not list:
             if klines['code'] is not None and klines['msg'] is not None:
                 msg = 'error downloading Binance price:{0}, {1}, ' \
@@ -227,29 +223,26 @@ def download_data_from_binance_1minute(symbol, kline_tframe, from_date, to_date,
         sys.stdout.write(msg)
         sys.stdout.flush()
 
-        data_df = pd.DataFrame(klines, columns=schema.binance_columns)
-        data_df = data_df.astype(dtype=schema.binance_columns_type)
-        # IMPORTANT: after converting to datetime. it is changed to UTC datetime
-        data_df['date'] = pd.to_datetime(data_df['date'], unit='ms', origin='unix')  # UTC
-        # if app_config.store_as_utc_local:
-        #     data_df['date'] = data_df['date'].dt.tz_localize('UTC').dt.tz_convert(app_config.time_zone)
+        if not include_unclosed:
+            klines = [k for k in klines if int(k[6]) < to_millis]
 
-        # data_df.set_index('date', inplace=True)
-        price_list = pd.concat([price_list, data_df], ignore_index=True)
+        if klines:
+            data_df = pd.DataFrame(klines, columns=schema.binance_columns)
+            data_df = data_df.astype(dtype=schema.binance_columns_type)
+            # IMPORTANT: after converting to datetime. it is changed to UTC datetime
+            data_df['date'] = pd.to_datetime(data_df['date'], unit='ms', origin='unix')  # UTC
+            frames.append(data_df)
 
-        # move to next step of batches
-        from_millis = step_millis
-        step_date_obj = step_date_obj + timedelta(hours=step)
-        step_date = step_date_obj.strftime(schema.datetimefmt)
-        step_millis = helper.to_unixmillis_datetime(step_date)
+        # progress
+        progress = min(
+            1.0,
+            (batch_end_millis - original_from_millis) / (original_to_millis - original_from_millis),
+        )
+        if progress_cb and worker_id:
+            progress_cb((worker_id, int(progress * 100)))
 
-        # check the next next step
-        # step_date_obj2 = step_date_obj + timedelta(hours=step)
-        # step_date2 = step_date_obj2.strftime(schema.datefmt)
-        # step_millis2 = helper.to_unixmillis(step_date2)
-
-        # if step_millis2 > to_millis > step_millis:
-        #    step_millis = to_millis
+        # move to next step of batches (+1ms avoids re-fetching the exact boundary candle)
+        from_millis = batch_end_millis + 1
 
         count = count + 1
         if pause == -1 and klines_len > 0:
@@ -258,15 +251,10 @@ def download_data_from_binance_1minute(symbol, kline_tframe, from_date, to_date,
             pause = 0
 
         # bursting if
-        if count > 3:
+        if count > 3 and from_millis < to_millis:
             time.sleep(pause)
-        # if step_millis > to_millis:
-        #     break
 
-    # price_list.set_index('date', inplace=True)
-    # price_list = price_list.reset_index().drop_duplicates(subset='date', keep='first').set_index('date').sort_index()
-
-    return price_list
+    return pd.concat(frames, ignore_index=True) if frames else price_list
 
 
 def is_price_table_exist(exchange, asset, price_root_dir) -> bool:
@@ -336,7 +324,7 @@ def catchup_price_binance(symbol, kline_tframe, default_download_start_date, pri
 
             # 看是否已經有資料存在
             last_datetime_utc: Optional[datetime] = None
-            almost_now = datetime.today() + timedelta(minutes=1)
+            almost_now = datetime.now(tz=dt.timezone.utc)
             if not existed:
                 start_date = default_download_start_date.replace(tzinfo=dt.timezone.utc)
                 parquets_ary = ()
@@ -495,7 +483,7 @@ def download_crypto_data(symbol, kline_tframe, start_date, price_root_dir, logge
 
     try:
         download_start_date = start_date.strftime(schema.datefmt)
-        almost_now = datetime.today() + timedelta(minutes=1)
+        almost_now = datetime.now(tz=dt.timezone.utc)
         download_end_date = almost_now.strftime(schema.datefmt)
         days = utils.calculate_days_to_download(kline_tframe)
 

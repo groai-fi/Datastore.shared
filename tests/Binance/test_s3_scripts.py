@@ -963,6 +963,282 @@ class TestDownloadPriceBinanceS3Unit(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 1)
 
 
+class TestSpotUnclosedCandleProtection(unittest.TestCase):
+    """Offline tests verifying Spot 1m downloaders clamp batch endTime and exclude unclosed candles."""
+
+    @staticmethod
+    def _make_raw_klines(start_dt: datetime, end_dt_inclusive: datetime) -> list[list]:
+        rows: list[list] = []
+        cur = start_dt
+        price = 100.0
+        while cur <= end_dt_inclusive:
+            open_ms = int(cur.timestamp() * 1000)
+            close_ms = open_ms + 59_999
+            rows.append([
+                open_ms,
+                f"{price:.2f}",
+                f"{price + 1.0:.2f}",
+                f"{price - 1.0:.2f}",
+                f"{price + 0.5:.2f}",
+                "12.34",
+                close_ms,
+                "1234.0",
+                10,
+                "6.0",
+                "600.0",
+                "0",
+            ])
+            cur += timedelta(minutes=1)
+            price += 1.0
+        return rows
+
+    def test_download_1m_clamps_batch_endtime_to_to_date_and_drops_unclosed(self):
+        import logging
+
+        from groai_fi_datastore_shared.Binance import BinanceMarketDataDownloader, schema
+
+        logger = logging.getLogger("test.spot.unclosed")
+        logger.addHandler(logging.NullHandler())
+
+        def make_fake_client(all_rows: list[list]):
+            calls: list[tuple[int, int]] = []
+
+            class _FakeClient:
+                def get_klines(self, symbol, interval, startTime, endTime):
+                    calls.append((int(startTime), int(endTime)))
+                    return [r for r in all_rows if int(startTime) <= int(r[0]) <= int(endTime)]
+
+            return _FakeClient(), calls
+
+        # Case A: range < step=8h -> endTime must clamp to to_millis and exclude unclosed 00:03
+        all_rows_a = self._make_raw_klines(
+            datetime(2026, 11, 29, 0, 0, tzinfo=timezone.utc),
+            datetime(2026, 11, 29, 0, 3, tzinfo=timezone.utc),
+        )
+        client_a, calls_a = make_fake_client(all_rows_a)
+        to_ms_a = int(datetime(2026, 11, 29, 0, 3, 19, tzinfo=timezone.utc).timestamp() * 1000)
+        with patch.object(BinanceMarketDataDownloader, "_get_client", return_value=client_a):
+            df_a = BinanceMarketDataDownloader.download_data_from_binance_1minute(
+                symbol="BTCUSDT",
+                kline_tframe="1m",
+                from_date="2026-11-29 00:00:00",
+                to_date="2026-11-29 00:03:19",
+                logger=logger,
+                step=8,
+                pause=0,
+            )
+        self.assertEqual(len(calls_a), 1)
+        self.assertEqual(calls_a[0][1], to_ms_a)
+        self.assertEqual(
+            df_a["date"].tolist(),
+            [
+                pd.Timestamp("2026-11-29 00:00:00"),
+                pd.Timestamp("2026-11-29 00:01:00"),
+                pd.Timestamp("2026-11-29 00:02:00"),
+            ],
+        )
+
+        # Case B: multi-batch range > step=8h (8h + 19s) -> batch 2 clamps to to_millis, no overshoot
+        all_rows_b = self._make_raw_klines(
+            datetime(2026, 11, 28, 16, 3, tzinfo=timezone.utc),
+            datetime(2026, 11, 29, 0, 3, tzinfo=timezone.utc),
+        )
+        client_b, calls_b = make_fake_client(all_rows_b)
+        b1_end_ms = int(datetime(2026, 11, 29, 0, 3, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        to_ms_b = int(datetime(2026, 11, 29, 0, 3, 19, tzinfo=timezone.utc).timestamp() * 1000)
+        with patch.object(BinanceMarketDataDownloader, "_get_client", return_value=client_b):
+            df_b = BinanceMarketDataDownloader.download_data_from_binance_1minute(
+                symbol="BTCUSDT",
+                kline_tframe="1m",
+                from_date="2026-11-28 16:03:00",
+                to_date="2026-11-29 00:03:19",
+                logger=logger,
+                step=8,
+                pause=0,
+            )
+        self.assertEqual(calls_b[0][1], b1_end_ms)
+        self.assertTrue(all(end <= to_ms_b for _, end in calls_b))
+        self.assertEqual(len(df_b), 480)
+        self.assertTrue(df_b["date"].is_unique)
+        self.assertEqual(df_b["date"].max(), pd.Timestamp("2026-11-29 00:02:00"))
+
+        # Case C: multi-batch spanning 8h 7m -> boundary 00:03 included once, 00:04..00:09 included, 00:10 excluded
+        all_rows_c = self._make_raw_klines(
+            datetime(2026, 11, 28, 16, 3, tzinfo=timezone.utc),
+            datetime(2026, 11, 29, 0, 10, tzinfo=timezone.utc),
+        )
+        client_c, calls_c = make_fake_client(all_rows_c)
+        to_ms_c = int(datetime(2026, 11, 29, 0, 10, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        with patch.object(BinanceMarketDataDownloader, "_get_client", return_value=client_c):
+            df_c = BinanceMarketDataDownloader.download_data_from_binance_1minute(
+                symbol="BTCUSDT",
+                kline_tframe="1m",
+                from_date="2026-11-28 16:03:00",
+                to_date="2026-11-29 00:10:00",
+                logger=logger,
+                step=8,
+                pause=0,
+            )
+        self.assertEqual(len(calls_c), 2)
+        self.assertEqual(calls_c[1][1], to_ms_c)
+        self.assertEqual(len(df_c), 487)
+        self.assertTrue(df_c["date"].is_unique)
+        self.assertEqual(df_c["date"].min(), pd.Timestamp("2026-11-28 16:03:00"))
+        self.assertEqual(df_c["date"].max(), pd.Timestamp("2026-11-29 00:09:00"))
+
+        # Case D: include_unclosed=True retains 00:03
+        client_d, _ = make_fake_client(all_rows_a)
+        with patch.object(BinanceMarketDataDownloader, "_get_client", return_value=client_d):
+            df_d = BinanceMarketDataDownloader.download_data_from_binance_1minute(
+                symbol="BTCUSDT",
+                kline_tframe="1m",
+                from_date="2026-11-29 00:00:00",
+                to_date="2026-11-29 00:03:19",
+                logger=logger,
+                step=8,
+                pause=0,
+                include_unclosed=True,
+            )
+        self.assertEqual(len(df_d), 4)
+        self.assertEqual(df_d["date"].max(), pd.Timestamp("2026-11-29 00:03:00"))
+
+        # Case E: from_date >= to_date returns empty typed DataFrame with zero API calls
+        client_e, calls_e = make_fake_client(all_rows_a)
+        with patch.object(BinanceMarketDataDownloader, "_get_client", return_value=client_e):
+            df_e = BinanceMarketDataDownloader.download_data_from_binance_1minute(
+                symbol="BTCUSDT",
+                kline_tframe="1m",
+                from_date="2026-11-29 00:03:19",
+                to_date="2026-11-29 00:03:19",
+                logger=logger,
+                step=8,
+                pause=0,
+            )
+        self.assertTrue(df_e.empty)
+        self.assertEqual(list(df_e.columns), schema.binance_columns)
+        self.assertEqual(calls_e, [])
+
+    def test_run_for_symbol_excludes_unclosed_and_resumes_cleanly_on_next_tick(self):
+        from groai_fi_datastore_shared.Binance import BinanceMarketDataDownloader
+        from groai_fi_datastore_shared.Binance.cli.download_price_binance_s3 import (
+            run_for_symbol,
+        )
+
+        raw_rows = self._make_raw_klines(
+            datetime(2026, 11, 28, 16, 3, tzinfo=timezone.utc),
+            datetime(2026, 11, 29, 0, 4, tzinfo=timezone.utc),
+        )
+        observed_end_times: list[int] = []
+
+        class _FakeClient:
+            def get_klines(self, symbol, interval, startTime, endTime):
+                observed_end_times.append(int(endTime))
+                return [r for r in raw_rows if int(startTime) <= int(r[0]) <= int(endTime)]
+
+        def run_tick(existing_max: datetime, now_dt: datetime):
+            mock_con = MagicMock()
+            with (
+                patch.object(BinanceMarketDataDownloader, "_get_client", return_value=_FakeClient()),
+                patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.count_parts_s3", return_value=1),
+                patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.duckdb.connect"),
+                patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.configure_duckdb_s3", return_value=mock_con),
+                patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.get_max_date_s3", return_value=existing_max),
+                patch("groai_fi_datastore_shared.Binance.cli.download_price_binance_s3.write_parquet_to_s3") as mock_write,
+            ):
+                rows = run_for_symbol(
+                    symbol="BTCUSDT",
+                    tframe="1m",
+                    bucket="bkt",
+                    price_root="prices_v3.parquet",
+                    start_date_fallback=datetime(2026, 11, 28),
+                    exchange="Binance",
+                    now=now_dt,
+                )
+            return rows, mock_write
+
+        # Tick 1: existing_max=16:02, now=00:03:19 -> writes 16:03..00:02 (480 rows), drops unclosed 00:03
+        tick1_now = datetime(2026, 11, 29, 0, 3, 19, tzinfo=timezone.utc)
+        rows1, write1 = run_tick(datetime(2026, 11, 28, 16, 2, tzinfo=timezone.utc), tick1_now)
+        self.assertEqual(rows1, 480)
+        self.assertTrue(all(et <= int(tick1_now.timestamp() * 1000) for et in observed_end_times))
+        written_df1 = write1.call_args.args[0]
+        self.assertEqual(written_df1.index.max(), pd.Timestamp("2026-11-29 00:02:00+00:00"))
+
+        # Tick 2: mid-minute retry at 00:03:45 -> only 00:03 open -> 0 rows, no S3 write
+        rows2, write2 = run_tick(
+            datetime(2026, 11, 29, 0, 2, tzinfo=timezone.utc),
+            datetime(2026, 11, 29, 0, 3, 45, tzinfo=timezone.utc),
+        )
+        self.assertEqual(rows2, 0)
+        write2.assert_not_called()
+
+        # Tick 3: after minute closes at 00:04:05 -> writes closed 00:03 (1 row), drops unclosed 00:04
+        rows3, write3 = run_tick(
+            datetime(2026, 11, 29, 0, 2, tzinfo=timezone.utc),
+            datetime(2026, 11, 29, 0, 4, 5, tzinfo=timezone.utc),
+        )
+        self.assertEqual(rows3, 1)
+        written_df3 = write3.call_args.args[0]
+        self.assertEqual(list(written_df3.index), [pd.Timestamp("2026-11-29 00:03:00+00:00")])
+
+    def test_catchup_price_binance_uses_utc_now_without_plus_one_minute(self):
+        import logging
+
+        from groai_fi_datastore_shared.Binance import BinanceMarketDataDownloader
+
+        raw_rows = self._make_raw_klines(
+            datetime(2026, 11, 29, 0, 0, tzinfo=timezone.utc),
+            datetime(2026, 11, 29, 0, 3, tzinfo=timezone.utc),
+        )
+
+        class _FakeClient:
+            def get_klines(self, symbol, interval, startTime, endTime=None, limit=None):
+                if startTime == 0 and limit == 1:
+                    return [raw_rows[0]]
+                return [r for r in raw_rows if int(startTime) <= int(r[0]) <= int(endTime)]
+
+        class _FrozenDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                base = datetime(2026, 11, 29, 0, 3, 19, tzinfo=timezone.utc)
+                return base if tz is None else base.astimezone(tz)
+
+            @classmethod
+            def today(cls):
+                return datetime(2026, 11, 29, 0, 3, 19)
+
+        tmpdir = tempfile.mkdtemp(prefix="groai_test_spot_unclosed_")
+        logger = logging.getLogger("test.spot.catchup")
+        logger.addHandler(logging.NullHandler())
+        try:
+            with (
+                patch.object(BinanceMarketDataDownloader, "datetime", _FrozenDatetime),
+                patch.object(BinanceMarketDataDownloader, "_get_client", return_value=_FakeClient()),
+                patch("groai_fi_datastore_shared.Binance.helper.time.sleep"),
+                patch("groai_fi_datastore_shared.Binance.helper.save_price_parquet") as mock_save,
+                patch.object(
+                    BinanceMarketDataDownloader,
+                    "download_data_from_binance_1minute",
+                    wraps=BinanceMarketDataDownloader.download_data_from_binance_1minute,
+                ) as spy_dl,
+            ):
+                result = BinanceMarketDataDownloader.catchup_price_binance(
+                    symbol="BTCUSDT",
+                    kline_tframe="1m",
+                    default_download_start_date=datetime(2026, 11, 29, 0, 0),
+                    price_root_dir=tmpdir,
+                    logger=logger,
+                    verbose=False,
+                )
+            self.assertEqual(spy_dl.call_args.args[3], "2026-11-29 00:03:19")
+            self.assertIsNotNone(result)
+            self.assertEqual(len(result), 3)
+            self.assertEqual(result["date"].max(), pd.Timestamp("2026-11-29 00:02:00"))
+            mock_save.assert_called_once()
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 class TestBackfillFixS3Unit(unittest.TestCase):
     """Offline unit tests for backfill_fix_s3 Spot-only guard and DuckDB SQL quoting."""
 
